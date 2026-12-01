@@ -1,7 +1,7 @@
 {
  "format": "veya-ensemble",
- "model_name": "veya-v2-brain-ensemble",
- "decision": "brain",
+ "model_name": "veya-v2-mean-ensemble",
+ "decision": "mean",
  "models": [
   {
    "key": "effv2s",
@@ -36,11 +36,43 @@
   "n_nets": 6
  },
  "thresholds": {
+  "dr": 0.5688719844818115,
+  "glaucoma": 0.4752082407474518,
+  "cataract": 0.8095514228940124
+ },
+ "doubt_zones": {
+  "dr": [
+   0.37887198448181153,
+   0.7588719844818115
+  ],
+  "glaucoma": [
+   0.25520824074745185,
+   0.6952082407474518
+  ],
+  "cataract": [
+   0.8095514228940124,
+   0.8095514228940124
+  ]
+ },
+ "metrics": {
+  "internal_test_mean": {
+   "dr_auc": 0.9375,
+   "glaucoma_auc": 0.9654,
+   "cataract_auc": 0.9664
+  },
+  "external_mean": {
+   "papila_glaucoma_auc": 0.8374,
+   "hygd_glaucoma_auc": 0.8091,
+   "rfmid_dr_auc": 0.9796,
+   "idrid_dr_auc": 0.9665
+  }
+ },
+ "brain_thresholds": {
   "dr": 0.2670206466317179,
   "glaucoma": 0.28113946616649643,
   "cataract": 0.08736967518925778
  },
- "doubt_zones": {
+ "brain_doubt_zones": {
   "dr": [
    0.07702064663171787,
    0.4570206466317179
@@ -54,5 +86,5 @@
    0.08736967518925778
   ]
  },
- "metrics": {}
+ "decision_note": "Final answer = mean of the 3 models (thresholds and doubt zones tuned on the internal validation split with brain.best_threshold/doubt_zone). External validation (PAPILA, HYGD, RFMiD) showed the brain meta-model generalises worse than the plain mean; see training/infomatrix_v3/RESULTS_06b.md. Set \"decision\": \"brain\" to switch back (brain_thresholds/brain_doubt_zones are kept)."
 }

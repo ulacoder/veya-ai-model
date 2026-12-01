@@ -250,7 +250,7 @@ def health():
                 "targets": targets, "explanations": bool(get_cam_head())}
         if config.get("format") == "veya-ensemble":
             info["ensemble"] = {"models": [ens.MODEL_LABELS.get(m["key"], m["key"]) for m in config["models"]],
-                                "decision": "brain"}
+                                "decision": config.get("decision", "brain")}
         return info
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Model unavailable: {exc}") from exc
@@ -290,7 +290,7 @@ async def predict(
             rgb = x[0].transpose(1, 2, 0)
         response = v2_response(outputs, config) if is_v2(config) else legacy_response(outputs, config)
         if members:
-            response["ensemble"] = {"decision": "brain", "models": members}
+            response["ensemble"] = {"decision": config.get("decision", "brain"), "models": members}
         cam_head = get_cam_head() if is_v2(config) else None
         if explain_answer and cam_head:
             response["explanation"], response["recommendations"] = explain.explain(

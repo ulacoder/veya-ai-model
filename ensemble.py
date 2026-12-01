@@ -3,7 +3,7 @@
 Files come from tools/export_ensemble.py (model_bundle/ensemble/). Each base model sees the fundus cropped
 and resized to its own input size; the brain (NumPy port of training/veya_v2/brain.py) takes every model's
 DR-stage probabilities and disease logits (brain v1 also PCA-compressed embeddings) and returns the final probabilities.
-The final answer is always the brain's.
+The final answer is the brain's, or the plain mean of the three models when ensemble.json has "decision": "mean".
 """
 from __future__ import annotations
 
@@ -106,7 +106,12 @@ class Ensemble:
                                        "cataract": float(out["cataract"][0])}}
             if key == self.config["cam_model"]:
                 cam_out, cam_rgb = out, rgb
-        grade, bins = self.brain(opinions)
+        if self.config.get("decision", "brain") == "mean":
+            # plain mean of the three models: generalises better to unseen clinics than the brain
+            grade = np.mean([_softmax(o["grade_logits"]) for o in opinions.values()], 0)
+            bins = np.array([np.mean([o["probs"][k] for o in opinions.values()]) for k in ("dr", "glaucoma", "cataract")])
+        else:
+            grade, bins = self.brain(opinions)
         outputs = {"dr_grade": grade[None], "dr": bins[0:1], "glaucoma": bins[1:2], "cataract": bins[2:3]}
         if cam_out is not None and "feat" in cam_out:
             outputs["feat"], outputs["feat_flip"] = cam_out["feat"], cam_out["feat_flip"]
