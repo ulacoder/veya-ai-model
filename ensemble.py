@@ -4,6 +4,8 @@ Files come from tools/export_ensemble.py (model_bundle/ensemble/). Each base mod
 and resized to its own input size; the brain (NumPy port of training/veya_v2/brain.py) takes every model's
 DR-stage probabilities and disease logits (brain v1 also PCA-compressed embeddings) and returns the final probabilities.
 The final answer is the brain's, or the plain mean of the three models when ensemble.json has "decision": "mean".
+With a "disc" block in ensemble.json (and the ONNX files present), glaucoma also gets a 4th equal vote from the
+optic-disc close-up model (disc.py).
 """
 from __future__ import annotations
 
@@ -16,7 +18,10 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-MODEL_LABELS = {"effv2s": "EfficientNetV2-S", "convnext": "ConvNeXt-Small", "vit": "ViT-B/14 DINOv2"}
+import disc as disc_mod
+
+MODEL_LABELS = {"effv2s": "EfficientNetV2-S", "convnext": "ConvNeXt-Small", "vit": "ViT-B/14 DINOv2",
+                "disc": "Optic-disc model (EfficientNetV2-S on disc crop)"}
 
 
 def _softmax(v: np.ndarray) -> np.ndarray:
@@ -85,6 +90,13 @@ class Ensemble:
             self.members.append((m["key"], int(m["size"]), sess, [o.name for o in sess.get_outputs()]))
         self.keys = [k for k, *_ in self.members]
         self.brain = Brain(self.dir / self.config["brain"]["file"], self.keys)
+        # optional optic-disc glaucoma model (Veya AI v3, notebook 06a): a 4th equal vote for glaucoma only.
+        # Loaded only when ensemble.json has a "disc" block AND both ONNX files are present.
+        self.disc = None
+        dc = self.config.get("disc")
+        if dc and disc_mod.DiscModel.available(self.dir, dc.get("seg_file", "disc_seg.onnx"), dc.get("cls_file", "glaucoma_disc_cls.onnx")):
+            self.disc = disc_mod.DiscModel(self.dir, dc.get("seg_file", "disc_seg.onnx"), dc.get("cls_file", "glaucoma_disc_cls.onnx"),
+                                           int(dc.get("seg_size", 384)), int(dc.get("cls_size", 384)))
 
     def predict(self, image: Image.Image) -> tuple[dict, np.ndarray, dict]:
         """→ (outputs in the single-model layout + feat maps of the CAM model, CAM model input RGB, per-model opinions)."""
@@ -112,8 +124,18 @@ class Ensemble:
             bins = np.array([np.mean([o["probs"][k] for o in opinions.values()]) for k in ("dr", "glaucoma", "cataract")])
         else:
             grade, bins = self.brain(opinions)
+        disc_out = None
+        if self.disc is not None:
+            disc_out = self.disc.predict(image)
+            if self.config.get("decision", "brain") == "mean":
+                # glaucoma = equal mean of 4 votes (3 full-image models + disc close-up); fixed before external testing (06d)
+                g = [o["probs"]["glaucoma"] for o in opinions.values()] + [disc_out["glaucoma"]]
+                bins = bins.copy(); bins[1] = float(np.mean(g))
         outputs = {"dr_grade": grade[None], "dr": bins[0:1], "glaucoma": bins[1:2], "cataract": bins[2:3]}
         if cam_out is not None and "feat" in cam_out:
             outputs["feat"], outputs["feat_flip"] = cam_out["feat"], cam_out["feat_flip"]
         members = {k: {"name": MODEL_LABELS.get(k, k), **o["probs"]} for k, o in opinions.items()}
+        if disc_out is not None:
+            members["disc"] = {"name": MODEL_LABELS["disc"], "glaucoma": disc_out["glaucoma"],
+                               "disc_found": disc_out["disc_found"], "disc_box_512": disc_out["disc_box_512"]}
         return outputs, cam_rgb, members

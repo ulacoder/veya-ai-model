@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py explain.py ensemble.py ./
+COPY main.py explain.py ensemble.py disc.py ./
 # Single model (model.onnx) and, when exported, the full ensemble in model_bundle/ensemble/ — the server
 # uses the ensemble automatically if it is there (.dockerignore keeps training leftovers out).
 COPY model_bundle/ ./model_bundle/

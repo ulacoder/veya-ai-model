@@ -294,7 +294,8 @@ async def predict(
         cam_head = get_cam_head() if is_v2(config) else None
         if explain_answer and cam_head:
             response["explanation"], response["recommendations"] = explain.explain(
-                rgb, outputs, response["screening"], cam_head, lang, with_images=heatmap, members=members)
+                rgb, outputs, response["screening"], cam_head, lang, with_images=heatmap, members=members,
+                decision=config.get("decision", "brain"))
         response["inference_seconds"] = round(time.time() - start_time, 2)
         release_memory()
         print(f"[INFERENCE] {response.get('screening', {}).get('overall', response['result'])} "
