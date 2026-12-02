@@ -60,6 +60,7 @@
       </div>
     </div>
     <div class="col card">
+      <div id="qhint" hidden style="background:#FBD9A1;color:#5A3A05;border-radius:12px;padding:10px 14px;margin-bottom:12px;font-weight:600"></div>
       <div class="overall" id="overall"></div>
       <div class="verdicts" id="verdicts" style="margin-top:14px"></div>
       <div id="stage" class="muted" style="margin-top:10px"></div>
@@ -100,7 +101,7 @@ async function run(file) {
   $('error').hidden = true; $('out').hidden = false;
   $('preview').src = URL.createObjectURL(file);
   $('overall').textContent = 'ИИ смотрит снимок…'; $('verdicts').innerHTML = ''; $('votes').innerHTML = '';
-  $('rec').innerHTML = ''; $('stage').textContent = ''; $('time').textContent = ''; $('heatwrap').hidden = true;
+  $('rec').innerHTML = ''; $('stage').textContent = ''; $('time').textContent = ''; $('heatwrap').hidden = true; $('qhint').hidden = true;
   const fd = new FormData(); fd.append('file', file);
   try {
     const r = await fetch(api() + '/predict?lang=ru&explain=true&heatmap=true', { method: 'POST', body: fd });
@@ -144,6 +145,8 @@ function show(j) {
     p.querySelector('div').textContent = [rc.headline, rc.timeframe].filter(Boolean).join(' · ');
     $('rec').appendChild(p);
   }
+  const q = j.quality_hint;
+  if (q && q.retake_suggested) { $('qhint').textContent = q.message || 'Снимок может быть плохого качества — переснимите.'; $('qhint').hidden = false; }
   $('time').textContent = 'Время ответа ИИ: ' + j.inference_seconds + ' с';
 }
 </script>

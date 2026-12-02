@@ -114,5 +114,12 @@
   "glaucoma_vote": "equal_4",
   "precision": "segmentation fp32, classifier int8",
   "source": "Kaggle notebook 'VEYA 06a glaucoma disc crop', version 2 (scriptVersionId 376759191)"
+ },
+ "quality": {
+  "file": "quality_gate.onnx",
+  "size": 384,
+  "hint_threshold": 0.038330078125,
+  "note": "Hint only, never changes the answer. Threshold fixed in notebook 06c on DeepDRiD validation (keeps 90% of expert-good photos). Combined in main.py with simple checks for too dark / overexposed / little retina in frame.",
+  "source": "Kaggle notebook 'VEYA 06c quality gate', version 3"
  }
 }

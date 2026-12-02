@@ -19,6 +19,7 @@ import onnxruntime as ort
 from PIL import Image
 
 import disc as disc_mod
+import quality as quality_mod
 
 MODEL_LABELS = {"effv2s": "EfficientNetV2-S", "convnext": "ConvNeXt-Small", "vit": "ViT-B/14 DINOv2",
                 "disc": "Optic-disc model (EfficientNetV2-S on disc crop)"}
@@ -97,6 +98,12 @@ class Ensemble:
         if dc and disc_mod.DiscModel.available(self.dir, dc.get("seg_file", "disc_seg.onnx"), dc.get("cls_file", "glaucoma_disc_cls.onnx")):
             self.disc = disc_mod.DiscModel(self.dir, dc.get("seg_file", "disc_seg.onnx"), dc.get("cls_file", "glaucoma_disc_cls.onnx"),
                                            int(dc.get("seg_size", 384)), int(dc.get("cls_size", 384)))
+        # optional photo-quality hint (notebook 06c): never changes the answer, only suggests a retake
+        self.quality = None
+        qc = self.config.get("quality")
+        if qc and quality_mod.QualityGate.available(self.dir, qc.get("file", "quality_gate.onnx")):
+            self.quality = quality_mod.QualityGate(self.dir, qc.get("file", "quality_gate.onnx"), int(qc.get("size", 384)),
+                                                   float(qc.get("hint_threshold", 0.0383)))
 
     def predict(self, image: Image.Image) -> tuple[dict, np.ndarray, dict]:
         """→ (outputs in the single-model layout + feat maps of the CAM model, CAM model input RGB, per-model opinions)."""

@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, ImageOps
 
 import ensemble as ens
+import quality
 import explain
 
 BUNDLE_DIR = Path(__file__).resolve().parent / "model_bundle"
@@ -215,6 +216,26 @@ def legacy_response(outputs: dict, config: dict) -> dict:
     return {"model": model_name(config), "result": result, "disclaimer": DISCLAIMER}
 
 
+# ----------------------------------------------------------------------------- photo quality hint
+GROSS_ISSUES = ("too_dark", "overexposed", "small_field")  # "blurred" (hazy) is left out: cataract eyes look hazy too
+
+
+def quality_hint(gate, image: Image.Image, rgb: np.ndarray, response: dict, lang: str) -> dict:
+    """Soft hint: the quality net (blur, glare) OR simple checks (too dark, overexposed, little retina in frame).
+    On ODIR photos the gate never saw: 4% of clean photos get the hint; blur 100%, dark 98%, glare 85% caught."""
+    hint = gate.hint(image, lang)
+    issues = (response.get("explanation") or {}).get("image_quality", {}).get("issues")
+    if issues is None:
+        a = rgb if rgb.dtype == np.float32 else rgb.astype(np.float32)
+        issues = explain.image_quality(a, explain.anatomy(a))["issues"]
+    gross = [i for i in issues if i in GROSS_ISSUES]
+    if gross and not hint["retake_suggested"]:
+        hint["retake_suggested"] = True
+        hint["message"] = quality.MESSAGES.get(lang, quality.MESSAGES["ru"])
+    hint["checks"] = gross
+    return hint
+
+
 # ----------------------------------------------------------------------------- routes
 @app.on_event("startup")
 def preload_model():
@@ -299,6 +320,8 @@ async def predict(
             response["explanation"], response["recommendations"] = explain.explain(
                 rgb, outputs, response["screening"], cam_head, lang, with_images=heatmap, members=members,
                 decision=config.get("decision", "brain"))
+        if isinstance(runtime, ens.Ensemble) and getattr(runtime, "quality", None) is not None:
+            response["quality_hint"] = quality_hint(runtime.quality, image, rgb, response, lang)
         response["inference_seconds"] = round(time.time() - start_time, 2)
         release_memory()
         print(f"[INFERENCE] {response.get('screening', {}).get('overall', response['result'])} "
