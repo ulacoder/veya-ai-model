@@ -28,6 +28,13 @@ lab = pd.read_csv(f'{DATA}/labels.csv')
 miss = (~lab.path.map(lambda p: os.path.exists(f'{DATA}/{p}'))).sum()
 print('images', len(lab), 'missing files', int(miss))
 
+# RETFound weights are gated on Hugging Face: the token comes from Colab Secrets (key icon, name HF_TOKEN)
+try:
+    from google.colab import userdata
+    os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN')
+    print('HF_TOKEN from Colab Secrets: ok')
+except Exception as e:
+    print('HF_TOKEN not set in Colab Secrets:', type(e).__name__)
 import torch, train as T
 print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'NONE')
 m = T.build_model('retfound', pretrained=False)
