@@ -9,7 +9,7 @@ from PIL import Image, ImageOps
 from scipy.stats import spearmanr
 from sklearn.metrics import roc_auc_score
 
-root = snapshot_download('RainyNight/CSDI', repo_type='dataset', local_dir='/kaggle/working/csdi')
+root = snapshot_download('RainyNight/CSDI', repo_type='dataset', local_dir='/tmp/csdi')
 csv = glob.glob(f'{root}/**/CSDI_annotations.csv', recursive=True)[0]
 ann = pd.read_csv(csv); print(ann.shape, ann.columns.tolist()); print(ann.head(3).to_string())
 imgs = {os.path.splitext(os.path.basename(p))[0]: p for p in glob.glob(f'{root}/**/*', recursive=True) if p.lower().endswith(('.png', '.jpg', '.jpeg'))}
@@ -37,6 +37,7 @@ for i, r in ann.iterrows():
                  'retake': bool(q.get('retake_suggested', False)), 'q_checks': ','.join(q.get('checks', []))})
     if i % 25 == 0: print(i, f'{time.time()-t0:.0f}s', flush=True)
 R = pd.concat([ann, pd.DataFrame(rows)], axis=1)
+R.drop(columns=['img']).to_csv('/kaggle/working/csdi_preds_06f.csv', index=False)
 R['grade'] = pd.cut(R.score, [-0.01, 1, 3, 5, 7, 10.01], labels=['normal 0-1', 'acceptable 1-3', 'mild 3-5', 'moderate 5-7', 'severe 7-10'], right=False)
 
 res = {'n': int(len(R)), 'threshold': thr,
@@ -51,7 +52,7 @@ def auc_ci(y, p, n=2000):
     for _ in range(n):
         i = r.randint(0, len(y), len(y))
         if len(np.unique(y[i])) == 2: a.append(roc_auc_score(y[i], p[i]))
-    return round(float(roc_auc_score(y, p)), 4), [round(float(np.percentile(a, 2.5)), 4), round(float(np.percentile(a, 97.5)), 4)]
+    return [round(float(roc_auc_score(y, p)), 4), [round(float(np.percentile(a, 2.5)), 4), round(float(np.percentile(a, 97.5)), 4)]]
 for name, pos in [('auc_normal_vs_mild_plus', R.score >= 3), ('auc_normal_vs_moderate_plus', R.score >= 5)]:
     m = (R.score < 1) | pos; y = pos[m].astype(int).values; p = R.cataract[m].values
     res[name] = auc_ci(y, p) + [int(y.sum()), int((y == 0).sum())]
