@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veya AI — локальное демо (без интернета)</title>
+<style>
+  :root { --bg:#05170F; --card:#0B4A31; --line:#9BE7B4; --mint:#C6F6D3; --text:#E6F7EC; --soft:#B9D9C6; --amber:#F5B841;
+          --ok:#D8F7E1; --okt:#0B3B26; --warn:#FBD9A1; --warnt:#5A3A05; --bad:#F2896B; --badt:#3E0C04; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:18px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:32px 24px 64px; }
+  h1 { color:var(--mint); font-size:32px; margin:0 0 4px; letter-spacing:.5px; }
+  .muted { color:var(--soft); }
+  .card { background:var(--card); border:2px solid var(--line); border-radius:16px; padding:20px; margin-top:20px; }
+  .drop { border:2px dashed var(--line); border-radius:16px; padding:28px; text-align:center; cursor:pointer; margin-top:20px; }
+  .drop.over { background:#0B4A3155; }
+  button { background:var(--amber); color:#2A1C00; border:0; border-radius:999px; padding:10px 22px; font-weight:700; font-size:17px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:20px; flex-wrap:wrap; }
+  .col { flex:1 1 320px; }
+  img.preview, img.heat { width:100%; border-radius:12px; background:#000; }
+  .verdicts { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  .v { border-radius:12px; padding:12px 14px; }
+  .v b { display:block; font-size:19px; }
+  .positive { background:var(--warn); color:var(--warnt); }
+  .uncertain { background:var(--bad); color:var(--badt); }
+  .negative { background:var(--ok); color:var(--okt); }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #2C5A45; }
+  th { color:var(--amber); font-weight:600; font-size:15px; text-transform:uppercase; }
+  td.n { text-align:right; font-variant-numeric:tabular-nums; }
+  .overall { font-size:22px; font-weight:700; color:var(--mint); }
+  .err { color:#FFB4A2; white-space:pre-wrap; }
+  label { color:var(--soft); }
+  input[type=text] { background:#03110B; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; width:260px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Veya AI — локальное демо</h1>
+  <div class="muted">Работает без интернета: снимок уходит только на ИИ, запущенный на этом ноутбуке. Сначала запусти <code>tools\run_local.bat</code>.</div>
+
+  <div class="card">
+    <label>Адрес ИИ: <input type="text" id="api" value="http://127.0.0.1:8000"></label>
+    <span id="health" class="muted" style="margin-left:12px">проверяю…</span>
+  </div>
+
+  <div class="drop" id="drop">Перетащи сюда снимок глазного дна или нажми, чтобы выбрать файл
+    <input type="file" id="file" accept="image/*" hidden>
+  </div>
+
+  <div class="row" id="out" hidden>
+    <div class="col card">
+      <div class="muted">Снимок</div>
+      <img class="preview" id="preview" alt="Загруженный снимок">
+      <div id="heatwrap" hidden style="margin-top:14px">
+        <div class="muted">Куда смотрел ИИ (Grad-CAM)</div>
+        <img class="heat" id="heat" alt="Тепловая карта внимания ИИ">
+      </div>
+    </div>
+    <div class="col card">
+      <div class="overall" id="overall"></div>
+      <div class="verdicts" id="verdicts" style="margin-top:14px"></div>
+      <div id="stage" class="muted" style="margin-top:10px"></div>
+      <div style="margin-top:16px"><b>Мнения нейросетей</b>
+        <table id="votes"></table>
+      </div>
+      <div id="rec" style="margin-top:16px"></div>
+      <div id="time" class="muted" style="margin-top:10px"></div>
+    </div>
+  </div>
+  <div class="card err" id="error" hidden></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const api = () => $('api').value.replace(/\/+$/, '');
+const pct = p => (100 * p).toFixed(0) + '%';
+const STATUS = { positive: 'Есть признаки', uncertain: 'Нужен врач', negative: 'Не обнаружено' };
+
+async function health() {
+  try {
+    const h = await (await fetch(api() + '/health')).json();
+    const n = h.ensemble ? h.ensemble.models.length : 1;
+    $('health').textContent = 'ИИ на связи · ' + h.model + ' · нейросетей: ' + n;
+  } catch (e) {
+    $('health').textContent = 'ИИ не отвечает. Запусти tools\\run_local.bat и подожди ~30 с.';
+  }
+}
+$('api').addEventListener('change', health);
+health();
+
+$('drop').addEventListener('click', () => $('file').click());
+$('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+$('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
+$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); if (e.dataTransfer.files[0]) run(e.dataTransfer.files[0]); });
+$('file').addEventListener('change', e => { if (e.target.files[0]) run(e.target.files[0]); });
+
+async function run(file) {
+  $('error').hidden = true; $('out').hidden = false;
+  $('preview').src = URL.createObjectURL(file);
+  $('overall').textContent = 'ИИ смотрит снимок…'; $('verdicts').innerHTML = ''; $('votes').innerHTML = '';
+  $('rec').innerHTML = ''; $('stage').textContent = ''; $('time').textContent = ''; $('heatwrap').hidden = true;
+  const fd = new FormData(); fd.append('file', file);
+  try {
+    const r = await fetch(api() + '/predict?lang=ru&explain=true&heatmap=true', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    show(j);
+  } catch (e) {
+    $('out').hidden = true; $('error').hidden = false;
+    $('error').textContent = 'Ошибка: ' + e.message + '\nПроверь, что окно с ИИ (run_local.bat) открыто.';
+  }
+}
+
+function show(j) {
+  const s = j.screening || {};
+  $('overall').textContent = (s.overall && s.overall.message_ru) || '';
+  for (const k of ['dr', 'glaucoma', 'cataract']) {
+    const d = s[k]; if (!d) continue;
+    const el = document.createElement('div'); el.className = 'v ' + d.status;
+    el.innerHTML = '<b></b><span></span>';
+    el.querySelector('b').textContent = d.name_ru;
+    el.querySelector('span').textContent = (STATUS[d.status] || d.status_ru) + ' · ' + pct(d.probability) + ' (порог ' + pct(d.threshold) + ')';
+    $('verdicts').appendChild(el);
+  }
+  if (s.dr_stage && s.dr_stage.applies) $('stage').textContent = 'Стадия ДР: ' + s.dr_stage.name_ru;
+  const m = j.ensemble && j.ensemble.models;
+  if (m) {
+    let html = '<tr><th>Нейросеть</th><th class="n">ДР</th><th class="n">Глаукома</th><th class="n">Катаракта</th></tr>';
+    for (const v of Object.values(m)) {
+      const c = k => (typeof v[k] === 'number' ? pct(v[k]) : '—');
+      html += '<tr><td></td><td class="n">' + c('dr') + '</td><td class="n">' + c('glaucoma') + '</td><td class="n">' + c('cataract') + '</td></tr>';
+    }
+    $('votes').innerHTML = html;
+    Object.values(m).forEach((v, i) => { $('votes').rows[i + 1].cells[0].textContent = v.name; });
+  }
+  const ex = j.explanation;
+  if (ex && ex.heatmap) { $('heat').src = ex.heatmap; $('heatwrap').hidden = false; }
+  const rc = j.recommendations;
+  if (rc && (rc.headline || rc.timeframe)) {
+    const p = document.createElement('div');
+    p.innerHTML = '<b>Рекомендация</b><div></div>';
+    p.querySelector('div').textContent = [rc.headline, rc.timeframe].filter(Boolean).join(' · ');
+    $('rec').appendChild(p);
+  }
+  $('time').textContent = 'Время ответа ИИ: ' + j.inference_seconds + ' с';
+}
+</script>
+</body>
+</html>
