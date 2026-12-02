@@ -1,6 +1,6 @@
 {
  "format": "veya-ensemble",
- "model_name": "veya-v2-mean-ensemble",
+ "model_name": "veya-v3-mean-ensemble-disc",
  "decision": "mean",
  "models": [
   {
@@ -37,7 +37,7 @@
  },
  "thresholds": {
   "dr": 0.5688719844818115,
-  "glaucoma": 0.4752082407474518,
+  "glaucoma": 0.3643172693722418,
   "cataract": 0.8095514228940124
  },
  "doubt_zones": {
@@ -46,8 +46,8 @@
    0.7588719844818115
   ],
   "glaucoma": [
-   0.25520824074745185,
-   0.6952082407474518
+   0.1743172693722418,
+   0.5543172693722418
   ],
   "cataract": [
    0.8095514228940124,
@@ -65,6 +65,20 @@
    "hygd_glaucoma_auc": 0.8091,
    "rfmid_dr_auc": 0.9796,
    "idrid_dr_auc": 0.9665
+  },
+  "internal_test_mean4_glaucoma": {
+   "auc": 0.9691,
+   "n": 1594,
+   "positives": 440,
+   "sensitivity": 0.889,
+   "specificity": 0.897,
+   "auc_sources_not_seen_by_disc_model": 0.9725,
+   "note": "disc model trained on SMDG+AIROGS, which make up ~half of the internal glaucoma test; see RESULTS_06e.md"
+  },
+  "external_mean4_glaucoma": {
+   "papila_auc": 0.843,
+   "hygd_auc": 0.8094,
+   "rfmid_disc_cupping_auc": 0.851
   }
  },
  "brain_thresholds": {
@@ -86,5 +100,19 @@
    0.08736967518925778
   ]
  },
- "decision_note": "Final answer = mean of the 3 models (thresholds and doubt zones tuned on the internal validation split with brain.best_threshold/doubt_zone). External validation (PAPILA, HYGD, RFMiD) showed the brain meta-model generalises worse than the plain mean; see training/infomatrix_v3/RESULTS_06b.md. Set \"decision\": \"brain\" to switch back (brain_thresholds/brain_doubt_zones are kept)."
+ "decision_note": "DR and cataract = mean of the 3 full-image models. Glaucoma = equal mean of 4 votes: the 3 models plus the optic-disc close-up model (disc.py, notebook 06a). Glaucoma threshold and doubt zone re-tuned for the 4-vote mean on the internal validation split only (brain.best_threshold/doubt_zone, notebook 06e); DR and cataract thresholds unchanged. External validation (PAPILA, HYGD, RFMiD) showed the brain meta-model generalises worse than a plain mean; see training/infomatrix_v3/RESULTS_06b.md and RESULTS_06e.md. Remove the 'disc' block and restore mean3_glaucoma_threshold/doubt_zone to go back to 3 models; set decision to 'brain' to use the brain.",
+ "mean3_glaucoma_threshold": 0.4752082407474518,
+ "mean3_glaucoma_doubt_zone": [
+  0.25520824074745185,
+  0.6952082407474518
+ ],
+ "disc": {
+  "seg_file": "disc_seg.onnx",
+  "cls_file": "glaucoma_disc_cls.onnx",
+  "seg_size": 384,
+  "cls_size": 384,
+  "glaucoma_vote": "equal_4",
+  "precision": "segmentation fp32, classifier int8",
+  "source": "Kaggle notebook 'VEYA 06a glaucoma disc crop', version 2 (scriptVersionId 376759191)"
+ }
 }

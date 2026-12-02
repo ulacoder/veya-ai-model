@@ -249,8 +249,11 @@ def health():
         info = {"status": "ok", "device": "cpu", "runtime": "onnxruntime", "model": model_name(config),
                 "targets": targets, "explanations": bool(get_cam_head())}
         if config.get("format") == "veya-ensemble":
-            info["ensemble"] = {"models": [ens.MODEL_LABELS.get(m["key"], m["key"]) for m in config["models"]],
-                                "decision": config.get("decision", "brain")}
+            models = [ens.MODEL_LABELS.get(m["key"], m["key"]) for m in config["models"]]
+            runtime, _ = get_runtime()
+            if getattr(runtime, "disc", None) is not None:
+                models.append(ens.MODEL_LABELS["disc"] + " (glaucoma only)")
+            info["ensemble"] = {"models": models, "decision": config.get("decision", "brain")}
         return info
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Model unavailable: {exc}") from exc
