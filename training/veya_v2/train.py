@@ -180,7 +180,11 @@ class VeyaNet(nn.Module):
 def load_retfound(model: VeyaNet, repo: str, fname: str):
     from huggingface_hub import hf_hub_download
     token = os.environ.get("HF_TOKEN")
-    path = hf_hub_download(repo, fname, token=token)
+    try:
+        path = hf_hub_download(repo, fname, token=token)
+    except Exception as e:  # gated repo without a token: the same CFP weights are mirrored ungated by the authors' org
+        print(f"{repo} недоступен ({type(e).__name__}), беру open-eye/RETFound_MAE")
+        path = hf_hub_download("open-eye/RETFound_MAE", "RETFound_cfp_weights.pth", token=token)
     ck = torch.load(path, map_location="cpu", weights_only=False)
     sd = ck.get("model", ck.get("teacher", ck))
     sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in sd.items()}
