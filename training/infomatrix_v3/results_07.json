@@ -1,0 +1,123 @@
+{
+ "val": {
+  "n_common": 14247,
+  "dr": {
+   "n": 13259,
+   "pos": 3968,
+   "effv2s": 0.9381,
+   "convnext": 0.9208,
+   "vit": 0.8714,
+   "retfound": 0.8006,
+   "mean3": 0.9318,
+   "mean3+retfound": 0.9291,
+   "delta_CI95": [
+    -0.0036,
+    -0.0017
+   ]
+  },
+  "glaucoma": {
+   "n": 1835,
+   "pos": 520,
+   "effv2s": 0.9639,
+   "convnext": 0.9519,
+   "vit": 0.9465,
+   "retfound": 0.9398,
+   "mean3": 0.9646,
+   "mean3+retfound": 0.9645,
+   "delta_CI95": [
+    -0.0016,
+    0.0016
+   ]
+  },
+  "cataract": {
+   "n": 834,
+   "pos": 35,
+   "effv2s": 0.9985,
+   "convnext": 0.9983,
+   "vit": 0.9986,
+   "retfound": 0.9972,
+   "mean3": 0.9985,
+   "mean3+retfound": 0.9991,
+   "delta_CI95": [
+    -0.0001,
+    0.002
+   ]
+  }
+ },
+ "test": {
+  "n_common": 11996,
+  "dr": {
+   "n": 11183,
+   "pos": 3282,
+   "effv2s": 0.9388,
+   "convnext": 0.9251,
+   "vit": 0.8829,
+   "retfound": 0.8151,
+   "mean3": 0.9376,
+   "mean3+retfound": 0.9358,
+   "delta_CI95": [
+    -0.0027,
+    -0.0008
+   ]
+  },
+  "glaucoma": {
+   "n": 1547,
+   "pos": 439,
+   "effv2s": 0.9675,
+   "convnext": 0.9507,
+   "vit": 0.9497,
+   "retfound": 0.9421,
+   "mean3": 0.9655,
+   "mean3+retfound": 0.9657,
+   "delta_CI95": [
+    -0.0014,
+    0.002
+   ]
+  },
+  "cataract": {
+   "n": 730,
+   "pos": 34,
+   "effv2s": 0.9637,
+   "convnext": 0.9655,
+   "vit": 0.9665,
+   "retfound": 0.989,
+   "mean3": 0.9665,
+   "mean3+retfound": 0.9855,
+   "delta_CI95": [
+    -0.0002,
+    0.051
+   ]
+  }
+ },
+ "test_ext": {
+  "n_common": 998,
+  "dr": {
+   "n": 510,
+   "pos": 342,
+   "effv2s": 0.9729,
+   "convnext": 0.9421,
+   "vit": 0.8969,
+   "retfound": 0.935,
+   "mean3": 0.9666,
+   "mean3+retfound": 0.9576,
+   "delta_CI95": [
+    -0.0154,
+    -0.0032
+   ]
+  },
+  "glaucoma": {
+   "n": 420,
+   "pos": 87,
+   "effv2s": 0.82,
+   "convnext": 0.8574,
+   "vit": 0.815,
+   "retfound": 0.836,
+   "mean3": 0.8435,
+   "mean3+retfound": 0.849,
+   "delta_CI95": [
+    -0.0049,
+    0.017
+   ]
+  }
+ }
+}
