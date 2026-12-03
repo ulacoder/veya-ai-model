@@ -36,8 +36,11 @@ for h in T.HEADS:
 
 ck = torch.load(ck_path, map_location='cpu', weights_only=False)
 model = T.build_model('retfound', pretrained=False)
-model.load_state_dict(ck['model']); model.cuda().eval()
-res = T.predict(model, df, '/tmp/csdi_proc', ck['cfg']['size'], bs=32, tta=True, device='cuda', workers=2)
+DEV = 'cuda' if torch.cuda.is_available() else 'cpu'
+torch.set_num_threads(max(1, os.cpu_count() or 1))
+print('device', DEV, flush=True)
+model.load_state_dict(ck['model']); model.to(DEV).eval()
+res = T.predict(model, df, '/tmp/csdi_proc', ck['cfg']['size'], bs=32, tta=True, device=DEV, workers=2)
 F['retfound'] = 1 / (1 + np.exp(-np.asarray(res['cataract'], float).reshape(-1)))
 F['mean4'] = (3 * F['cataract'] + F['retfound']) / 4
 
