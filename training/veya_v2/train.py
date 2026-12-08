@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import os
 import random
 import shutil
@@ -47,6 +48,14 @@ MODELS = {
     "retfound": dict(timm="vit_large_patch16_224", size=224, bs=16, accum=2, lr=3e-5, epochs=10,
                      samples_per_epoch=36000, kwargs=dict(global_pool="avg"), drop_path=0.2, layer_decay=0.65,
                      hf=("YukunZhou/RETFound_mae_natureCFP", "RETFound_mae_natureCFP.pth")),
+    # RETFound pre-trained with DINOv2 (advice of Yukun Zhou, 08.12.2026). Same backbone at 224 px and 448 px
+    # to test whether a larger input helps small DR lesions (microaneurysms).
+    "rfdino224": dict(timm="vit_large_patch14_dinov2", size=224, bs=16, accum=2, lr=2e-5, epochs=8,
+                      samples_per_epoch=30000, kwargs=dict(img_size=224), drop_path=0.2, layer_decay=0.75,
+                      hf=("YukunZhou/RETFound_dinov2_meh", "RETFound_dinov2_meh.pth"), grad_ckpt=True),
+    "rfdino448": dict(timm="vit_large_patch14_dinov2", size=448, bs=4, accum=8, lr=2e-5, epochs=5,
+                      samples_per_epoch=12000, kwargs=dict(img_size=448), drop_path=0.2, layer_decay=0.75,
+                      hf=("YukunZhou/RETFound_dinov2_meh", "RETFound_dinov2_meh.pth"), grad_ckpt=True),
 }
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
@@ -182,16 +191,33 @@ def load_retfound(model: VeyaNet, repo: str, fname: str):
     token = os.environ.get("HF_TOKEN")
     try:
         path = hf_hub_download(repo, fname, token=token)
-    except Exception as e:  # gated repo without a token: the same CFP weights are mirrored ungated by the authors' org
+    except Exception as e:
+        if "dinov2" in repo:  # no fallback: MAE weights do not fit the DINOv2 backbone
+            raise RuntimeError(f"{repo}: no access ({type(e).__name__}). Request access on Hugging Face "
+                               f"and put HF_TOKEN into Kaggle secrets") from e
+        # gated repo without a token: the same CFP weights are mirrored ungated by the authors' org
         print(f"{repo} недоступен ({type(e).__name__}), беру open-eye/RETFound_MAE")
         path = hf_hub_download("open-eye/RETFound_MAE", "RETFound_cfp_weights.pth", token=token)
     ck = torch.load(path, map_location="cpu", weights_only=False)
     sd = ck.get("model", ck.get("teacher", ck))
     sd = {k.replace("module.", "").replace("backbone.", ""): v for k, v in sd.items()}
-    sd = {k: v for k, v in sd.items() if not k.startswith(("decoder", "mask_token", "head"))}
+    sd = {k: v for k, v in sd.items() if not k.startswith(("decoder", "mask_token", "head", "dino_head", "ibot_head"))}
+    if any(re.match(r"blocks\.\d+\.\d+\.", k) for k in sd):  # original DINOv2 block_chunks layout
+        sd = {re.sub(r"^blocks\.\d+\.(\d+)\.", r"blocks.\1.", k): v for k, v in sd.items()}
+    tgt = model.backbone.state_dict()
+    if "pos_embed" in sd and "pos_embed" in tgt and sd["pos_embed"].shape != tgt["pos_embed"].shape:
+        from timm.layers import resample_abs_pos_embed
+        npt = 0 if getattr(model.backbone, "no_embed_class", False) else getattr(model.backbone, "num_prefix_tokens", 1)
+        gs = model.backbone.patch_embed.grid_size
+        old_shape = tuple(sd["pos_embed"].shape)
+        sd["pos_embed"] = resample_abs_pos_embed(sd["pos_embed"], new_size=list(gs), num_prefix_tokens=npt)
+        print(f"pos_embed resampled {old_shape} -> {tuple(sd['pos_embed'].shape)}")
+    sd = {k: v for k, v in sd.items() if k not in tgt or v.shape == tgt[k].shape}
     msg = model.backbone.load_state_dict(sd, strict=False)
     print(f"RETFound загружен. missing={len(msg.missing_keys)} {msg.missing_keys[:6]} "
           f"unexpected={len(msg.unexpected_keys)} {msg.unexpected_keys[:6]}")
+    if len(msg.missing_keys) > 10:
+        raise RuntimeError(f"{repo}: checkpoint does not match the backbone ({len(msg.missing_keys)} missing keys)")
 
 
 def build_model(key: str, pretrained=True) -> VeyaNet:
@@ -362,6 +388,8 @@ def train_model(key: str, data_dir="/content/veya_data", drive_dir="/content/dri
     model = build_model(key, pretrained=pretrained and not quick_test).to(device)
     if cfg.get("channels_last") and device == "cuda":
         model = model.to(memory_format=torch.channels_last)
+    if cfg.get("grad_ckpt") and hasattr(model.backbone, "set_grad_checkpointing"):
+        model.backbone.set_grad_checkpointing(True)
     opt = torch.optim.AdamW(param_groups(model, cfg["lr"], layer_decay=cfg.get("layer_decay")), betas=(0.9, 0.999))
     scaler = torch.amp.GradScaler("cuda", enabled=device == "cuda")
     ema = EMA(model, decay=0.999 if not quick_test else 0.5)
