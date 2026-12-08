@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import os
 import re
@@ -54,7 +55,8 @@ EXTERNAL_DATASETS = {"idrid"}
 EXTERNAL_SMDG_PREFIXES = ("PAPILA", "RIM-ONE", "RIMONE")
 
 # при слиянии дубликатов: чьи метки главнее
-DATASET_PRIORITY = ["idrid", "odir", "ddr", "aptos", "eyepacs", "smdg", "airogs"]
+DATASET_PRIORITY = ["idrid", "odir", "ddr", "aptos", "eyepacs", "smdg", "airogs",
+                    "deepdrid", "justraigs", "eyedis", "cataract_jr"]
 
 
 # ----------------------------------------------------------------------------- utils
@@ -286,6 +288,85 @@ def load_airogs(root) -> list[dict]:
     return recs
 
 
+
+# ----------------------------------------------------------------------------- v4 sources (08.12.2026)
+def load_justraigs(root) -> list[dict]:
+    """JustRAIGS train (EyePACS, 101 423 gradable images, RG/NRG by 2-3 graders). Labels come from a separate
+    Kaggle dataset (JustRAIGS_Train_labels_with_paths.csv); images are found by file stem anywhere under root."""
+    csvs = find_files("/kaggle/input", r"^JustRAIGS_Train_labels.*\.csv$") if os.path.isdir("/kaggle/input") else []
+    csvs = csvs or find_files(root, r"^JustRAIGS_Train_labels.*\.csv$")
+    assert csvs, "JustRAIGS labels csv not found"
+    df = pd.read_csv(csvs[0])
+    by_stem = {p.stem.upper(): p for p in list_images(root)}
+    recs, miss = [], 0
+    for eid, lab, fel in zip(df["Eye ID"].astype(str), df["Final Label"].astype(str), df["Fellow Eye ID"]):
+        if lab not in ("RG", "NRG"):
+            continue
+        p = by_stem.get(eid.upper())
+        if p is None:
+            miss += 1
+            continue
+        pat = min(eid, str(fel)) if isinstance(fel, str) and fel.startswith("TRAIN") else eid
+        recs.append(_rec(p, "justraigs", f"jr_{eid}", f"jr_{pat}", "", glaucoma=int(lab == "RG")))
+    print(f"  justraigs: {len(recs)} records, {miss} missing; RG={sum(r['glaucoma'] for r in recs)}")
+    return recs
+
+
+def load_deepdrid(root) -> list[dict]:
+    """DeepDRiD regular fundus (CC BY-SA 4.0): training + validation csv, DR level per eye (0-4)."""
+    imgs = {p.stem.lower(): p for p in list_images(root) if "regular" in str(p).lower()}
+    recs, miss = [], 0
+    for csv in find_files(root, r"^regular-fundus-(training|validation)\.csv$"):
+        d = pd.read_csv(csv)
+        for _, r in d.iterrows():
+            iid = str(r["image_id"])
+            lv = r["left_eye_DR_Level"] if "_l" in iid else r["right_eye_DR_Level"]
+            if pd.isna(lv) or int(lv) > 4:
+                continue
+            p = imgs.get(iid.lower())
+            if p is None:
+                miss += 1
+                continue
+            recs.append(_rec(p, "deepdrid", f"dd_{iid}", f"dd_{r['patient_id']}", "l" if "_l" in iid else "r",
+                             dr_grade=int(lv)))
+    print(f"  deepdrid: {len(recs)} records, {miss} missing")
+    return recs
+
+
+def _folder_class_loader(root, dataset, mapping):
+    recs = []
+    for p in list_images(root):
+        cls = p.parent.name.lower()
+        if cls not in mapping:
+            continue
+        dr, gl, ca = mapping[cls]
+        iid = f"{dataset}_{hashlib.md5(str(p.relative_to(root)).encode()).hexdigest()[:12]}"
+        recs.append(_rec(p, dataset, iid, iid, "", dr_grade=0 if dr == 0 else -1, dr=dr, glaucoma=gl, cataract=ca))
+    print(f"  {dataset}: {len(recs)} records; " + str(Counter(r['src'].split('/')[-2].lower() for r in recs)))
+    return recs
+
+
+def load_eyedis(root) -> list[dict]:
+    """gunavenkatdoddi/eye-diseases-classification: 4 curated single-label folders."""
+    return _folder_class_loader(root, "eyedis", {
+        "normal": (0, 0, 0), "cataract": (-1, -1, 1), "glaucoma": (-1, 1, -1), "diabetic_retinopathy": (1, -1, -1)})
+
+
+def load_cataract_jr(root) -> list[dict]:
+    """jr2ngb/cataractdataset: 1_normal / 2_cataract / 2_glaucoma / 3_retina_disease."""
+    return _folder_class_loader(root, "cataract_jr", {
+        "1_normal": (0, 0, 0), "2_cataract": (-1, -1, 1), "2_glaucoma": (-1, 1, -1), "3_retina_disease": (-1, -1, 0)})
+
+
+SOURCES_V4 = {
+    "justraigs": "manit2022/jraigs-dataset",
+    "deepdrid": "yoctoman/deepdrid",
+    "eyedis": "gunavenkatdoddi/eye-diseases-classification",
+    "cataract_jr": "jr2ngb/cataractdataset",
+}
+V4_EXTRA_INPUTS = ["mahajantm/justraigs-with-paths"]   # JustRAIGS labels csv
+
+
 LOADERS = {
     "eyepacs_aptos": load_eyepacs_aptos,
     "ddr": load_ddr,
@@ -293,6 +374,10 @@ LOADERS = {
     "odir": load_odir,
     "smdg": load_smdg,
     "airogs": load_airogs,
+    "justraigs": load_justraigs,
+    "deepdrid": load_deepdrid,
+    "eyedis": load_eyedis,
+    "cataract_jr": load_cataract_jr,
 }
 
 
@@ -611,3 +696,120 @@ def restore_from_drive(local_dir="/content/veya_data", drive_dir="/content/drive
     shutil.copy(Path(drive_dir) / "labels.csv", local / "labels.csv")
     print(f"Данные готовы за {time.time()-t0:.0f}s")
     return local
+
+
+# ----------------------------------------------------------------------------- v4: add sources, keep the v2 split
+def _resolve_root(slug):
+    """Attached Kaggle input if present (background runs cannot download), else kagglehub."""
+    name = slug.split("/")[1]
+    for base in ("/kaggle/input", "/kaggle/input/datasets"):
+        for cand in glob.glob(f"{base}/**/{name}", recursive=False) + [f"{base}/{name}"]:
+            if os.path.isdir(cand):
+                return cand
+    hits = [d for d in glob.glob("/kaggle/input/**/", recursive=True) if d.rstrip("/").endswith("/" + name)]
+    if hits:
+        return hits[0]
+    import kagglehub
+    return kagglehub.dataset_download(slug)
+
+
+def process_v4_sources(work_dir, drive_dir, only=None):
+    parts = Path(drive_dir) / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    for key, slug in SOURCES_V4.items():
+        if only and key not in only:
+            continue
+        if (parts / f"{key}.csv").exists():
+            print(f"[{key}] done before, skip")
+            continue
+        t0 = time.time()
+        root = _resolve_root(slug)
+        print(f"[{key}] root={root}")
+        recs = LOADERS[key](root)
+        if not recs:
+            print(f"[{key}] 0 records — skipped")
+            continue
+        df, thumbs = process_images(recs, str(work_dir))
+        np.save(parts / f"{key}_thumbs.npy", thumbs)
+        df.to_csv(parts / f"{key}.csv", index=False)
+        print(f"[{key}] {len(df)} images in {(time.time()-t0)/60:.1f} min", flush=True)
+
+
+def build_labels_v4(drive_dir, seed=2026, val_frac=0.12, test_frac=0.10):
+    """Old (v2) rows keep their split exactly. New rows that duplicate an old image are dropped
+    (their labels only fill unknown labels of old TRAIN/VAL rows, never test). New-only rows are grouped
+    by patient + duplicate cluster and split by a string hash, so the split does not depend on row order."""
+    parts = Path(drive_dir) / "parts"
+    old = pd.read_csv(Path(drive_dir) / "labels.csv")
+    # thumbnails of old rows (parts csv rows align with parts thumbs)
+    th_by_path = {}
+    for k in SOURCES:
+        if (parts / f"{k}.csv").exists():
+            pc = pd.read_csv(parts / f"{k}.csv", usecols=["path"])
+            th = np.load(parts / f"{k}_thumbs.npy")
+            th_by_path.update(zip(pc["path"], th))
+    old_th = np.stack([th_by_path[p] for p in old["path"]])
+    new_keys = [k for k in SOURCES_V4 if (parts / f"{k}.csv").exists()]
+    new = pd.concat([pd.read_csv(parts / f"{k}.csv") for k in new_keys], ignore_index=True)
+    new_th = np.concatenate([np.load(parts / f"{k}_thumbs.npy") for k in new_keys])
+    n_old = len(old)
+    allp = np.concatenate([old["phash"].values, new["phash"].values]).astype(np.int64).view(np.uint64)
+    pairs = find_duplicates(allp, np.concatenate([old_th, new_th]))
+    n = n_old + len(new)
+    dsu = DSU(n)
+    for a, b in pairs:
+        dsu.union(a, b)
+    root = np.array([dsu.find(i) for i in range(n)])
+    members = defaultdict(list)
+    for i in range(n):
+        members[root[i]].append(i)
+    prio = {d: i for i, d in enumerate(DATASET_PRIORITY)}
+    drop_new, filled = set(), Counter()
+    old = old.copy()
+    new = new.copy()
+    for r, idx in members.items():
+        if len(idx) < 2:
+            continue
+        olds = [i for i in idx if i < n_old]
+        news = [i - n_old for i in idx if i >= n_old]
+        if not news:
+            continue
+        if olds:
+            drop_new.update(news)
+            for oi in olds:
+                if old.at[oi, "split"] not in ("train", "val"):
+                    continue
+                for col in LABEL_COLS:
+                    if old.at[oi, col] < 0:
+                        vals = [new.at[j, col] for j in news if new.at[j, col] >= 0]
+                        if vals and len(set(vals)) == 1:
+                            old.at[oi, col] = vals[0]
+                            filled[col] += 1
+        else:
+            news.sort(key=lambda j: prio.get(new.at[j, "dataset"], 99))
+            k = news[0]
+            for col in LABEL_COLS:
+                if new.at[k, col] < 0:
+                    vals = [new.at[j, col] for j in news if new.at[j, col] >= 0]
+                    if vals and len(set(vals)) == 1:
+                        new.at[k, col] = vals[0]
+            drop_new.update(news[1:])
+    print(f"  v4: duplicate pairs {len(pairs)}; new rows dropped as duplicates {len(drop_new)}; "
+          f"old train/val labels filled {dict(filled)}")
+    keep = [j for j in range(len(new)) if j not in drop_new]
+    new = new.iloc[keep].reset_index(drop=True)
+    fix = (new["dr"] < 0) & (new["dr_grade"] >= 0)
+    new.loc[fix, "dr"] = (new.loc[fix, "dr_grade"] >= 1).astype(int)
+    # split new rows by patient (string key -> stable)
+    def bucket(key):
+        h = int(hashlib.md5(f"{seed}-v4-{key}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+        return "test" if h < test_frac else ("val" if h < test_frac + val_frac else "train")
+    new["split"] = [bucket(p) for p in new["patient"].astype(str)]
+    new["group"] = "v4_" + new["patient"].astype(str)
+    old["version"] = "v2"
+    new["version"] = "v4"
+    out = pd.concat([old, new[old.columns.drop("version").tolist() + ["version"]]], ignore_index=True)
+    out.to_csv(Path(drive_dir) / "labels_v4.csv", index=False)
+    print("  v4 total", len(out), out.groupby(["version", "split"]).size().to_dict())
+    summarize(out)
+    return out

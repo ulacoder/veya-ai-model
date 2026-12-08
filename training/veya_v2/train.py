@@ -258,6 +258,13 @@ def compute_metrics(logits: dict, y: np.ndarray) -> dict:
         pred = logits["dr_grade"][m].argmax(1)
         res["dr_grade_acc"] = accuracy_score(yg[m], pred)
         res["dr_grade_qwk"] = cohen_kappa_score(yg[m], pred, weights="quadratic")
+        # referable DR (grade >= 2, "more than mild"), the endpoint used by FDA-cleared screening systems
+        lg = logits["dr_grade"][m].astype(np.float64)
+        pr = np.exp(lg - lg.max(1, keepdims=True))
+        pr /= pr.sum(1, keepdims=True)
+        yr = (yg[m] >= 2).astype(int)
+        if 0 < yr.sum() < len(yr):
+            res["rdr_auc"] = roc_auc_score(yr, pr[:, 2:].sum(1))
     for j, k in enumerate(BINARY, start=1):
         yy = y[:, j]
         m = yy >= 0
