@@ -63,7 +63,7 @@ while p0.poll() is None or p1.poll() is None:
     time.sleep(600)
     for g in (0, 1):
         tail = open(f'{OUT}/log_gpu{g}.txt', errors='ignore').read().replace('\r', '\n').splitlines()
-        ep = [x for x in tail if 'epoch' in x and '=' in x and 'it/s' not in x][-2:]
+        ep = [x for x in tail if 'epoch' in x or 'score' in x][-2:]
         print(f'[{(time.time()-T0)/3600:.1f} h] gpu{g}:', ' | '.join(ep)[-400:], flush=True)
 for g in (0, 1):
     print(f'--- gpu{g} tail ---')
