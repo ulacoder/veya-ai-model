@@ -168,6 +168,7 @@ class VeyaNet(nn.Module):
         if drop_path:
             extra["drop_path_rate"] = drop_path
         self.backbone = timm.create_model(name, pretrained=pretrained, num_classes=0, **extra)
+        self._drop_path = drop_path
         d = self.backbone.num_features
         self.neck = nn.Sequential(
             nn.Dropout(drop), nn.Linear(d, 768), nn.GELU(),
@@ -204,6 +205,21 @@ def load_retfound(model: VeyaNet, repo: str, fname: str):
     sd = {k: v for k, v in sd.items() if not k.startswith(("decoder", "mask_token", "head", "dino_head", "ibot_head"))}
     if any(re.match(r"blocks\.\d+\.\d+\.", k) for k in sd):  # original DINOv2 block_chunks layout
         sd = {re.sub(r"^blocks\.\d+\.(\d+)\.", r"blocks.\1.", k): v for k, v in sd.items()}
+    pw = sd.get("patch_embed.proj.weight")
+    bb_pw = model.backbone.patch_embed.proj.weight
+    if pw is not None and pw.shape[-1] != bb_pw.shape[-1]:
+        # checkpoint uses another patch size: rebuild the backbone with it (keeps the input resolution)
+        from timm.models.vision_transformer import VisionTransformer
+        ps, old_ps = pw.shape[-1], bb_pw.shape[-1]
+        bb = model.backbone
+        img = bb.patch_embed.img_size
+        has_ls = any(k.endswith("ls1.gamma") for k in sd)
+        print(f"checkpoint patch {ps} != model patch {old_ps}: rebuilding ViT (img {img}, layerscale={has_ls})")
+        new_bb = VisionTransformer(img_size=img, patch_size=ps, embed_dim=bb.embed_dim, depth=len(bb.blocks),
+                                   num_heads=bb.blocks[0].attn.num_heads, mlp_ratio=4.0, num_classes=0,
+                                   init_values=1e-5 if has_ls else None, global_pool=bb.global_pool,
+                                   drop_path_rate=getattr(model, "_drop_path", 0.0))
+        model.backbone = new_bb
     tgt = model.backbone.state_dict()
     if "pos_embed" in sd and "pos_embed" in tgt and sd["pos_embed"].shape != tgt["pos_embed"].shape:
         from timm.layers import resample_abs_pos_embed
@@ -212,7 +228,9 @@ def load_retfound(model: VeyaNet, repo: str, fname: str):
         old_shape = tuple(sd["pos_embed"].shape)
         sd["pos_embed"] = resample_abs_pos_embed(sd["pos_embed"], new_size=list(gs), num_prefix_tokens=npt)
         print(f"pos_embed resampled {old_shape} -> {tuple(sd['pos_embed'].shape)}")
-    sd = {k: v for k, v in sd.items() if k not in tgt or v.shape == tgt[k].shape}
+    bad = {k: (tuple(v.shape), tuple(tgt[k].shape)) for k, v in sd.items() if k in tgt and v.shape != tgt[k].shape}
+    if bad:
+        raise RuntimeError(f"{repo}: shape mismatch {list(bad.items())[:5]}")
     msg = model.backbone.load_state_dict(sd, strict=False)
     print(f"RETFound загружен. missing={len(msg.missing_keys)} {msg.missing_keys[:6]} "
           f"unexpected={len(msg.unexpected_keys)} {msg.unexpected_keys[:6]}")
