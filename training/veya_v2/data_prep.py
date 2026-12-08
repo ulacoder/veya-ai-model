@@ -56,7 +56,8 @@ EXTERNAL_SMDG_PREFIXES = ("PAPILA", "RIM-ONE", "RIMONE")
 
 # при слиянии дубликатов: чьи метки главнее
 DATASET_PRIORITY = ["idrid", "odir", "ddr", "aptos", "eyepacs", "smdg", "airogs",
-                    "deepdrid", "justraigs", "eyedis", "cataract_jr"]
+                    "deepdrid", "justraigs", "eyedis", "cataract_jr",
+                    "messidor2", "drtid", "lag", "acrima", "edid"]
 
 
 # ----------------------------------------------------------------------------- utils
@@ -367,6 +368,118 @@ SOURCES_V4 = {
 V4_EXTRA_INPUTS = ["mahajantm/justraigs-with-paths"]   # JustRAIGS labels csv
 
 
+# ----------------------------------------------------------------------------- v5 sources (08.12.2026, evening)
+def _find_any(name_regex):
+    hits = find_files("/kaggle/input", name_regex) if os.path.isdir("/kaggle/input") else []
+    return hits
+
+
+def load_messidor2(root) -> list[dict]:
+    """Messidor-2 (1 748 images, France). Images: mariaherrerot/messidor2preprocess; adjudicated DR grades
+    (3 retina specialists, Krause et al. 2018): google-brain/messidor2-dr-grades (messidor_data.csv)."""
+    csvs = _find_any(r"^messidor_data\.csv$") or find_files(root, r"^messidor_data\.csv$")
+    assert csvs, "messidor_data.csv not found (attach google-brain/messidor2-dr-grades)"
+    d = pd.read_csv(csvs[0])
+    idc = next(c for c in d.columns if "image" in c.lower())
+    gc = next(c for c in d.columns if "dr_grade" in c.lower())
+    qc = next((c for c in d.columns if "gradable" in c.lower()), None)
+    norm = lambda x: re.sub(r"(_pp)?\.(png|jpg|jpeg|tif|tiff)$", "", str(x).lower())
+    imgs = {norm(p.name): p for p in list_images(root)}
+    recs, miss, ungr = [], 0, 0
+    for _, r in d.iterrows():
+        if qc is not None and str(r[qc]).strip() in ("0", "0.0", "False", "false"):
+            ungr += 1
+            continue
+        if pd.isna(r[gc]):
+            continue
+        p = imgs.get(norm(r[idc]))
+        if p is None:
+            miss += 1
+            continue
+        iid = norm(r[idc])
+        recs.append(_rec(p, "messidor2", f"m2_{iid}", f"m2_{iid}", "", dr_grade=int(r[gc])))
+    print(f"  messidor2: {len(recs)} records, {miss} missing, {ungr} ungradable skipped; cols={list(d.columns)}")
+    return recs
+
+
+def load_drtid(root) -> list[dict]:
+    """DRTiD (two-field DR dataset, China): DR grade per eye, two photos per eye (<id>_1 / <id>_2)."""
+    csvs = find_files(root, r"DR_grade.*\.csv$")
+    imgs = list_images(root)
+    nz = lambda x: x.lower().lstrip("0") or "0"      # "0022" == "22" (csv may store ids as numbers)
+    by_prefix, by_stem = defaultdict(list), {}
+    for p in imgs:
+        by_prefix[nz(p.stem.split("_")[0])].append(p)
+        by_stem["_".join(nz(t) for t in p.stem.split("_"))] = p
+    recs, miss = [], 0
+    for c in csvs:
+        d = pd.read_csv(c, dtype=str)
+        idc = d.columns[0]
+        gc = next((x for x in d.columns if "grade" in x.lower() or "label" in x.lower()), d.columns[-1])
+        for _, r in d.iterrows():
+            if pd.isna(r[gc]):
+                continue
+            try:
+                g = int(float(r[gc]))
+            except ValueError:
+                continue
+            if not 0 <= g <= 4:
+                continue
+            key = re.sub(r"\.(png|jpg|jpeg|tif)$", "", str(r[idc]).strip(), flags=re.I)
+            if "_" in key:
+                p1 = by_stem.get("_".join(nz(t) for t in key.split("_")))
+                ps = [p1] if p1 is not None else []
+            else:
+                ps = by_prefix.get(nz(key), [])
+            if not ps:
+                miss += 1
+                continue
+            eye = nz(key.split("_")[0])
+            for p in ps:
+                recs.append(_rec(p, "drtid", f"dt_{p.stem}", f"dt_{eye}", "", dr_grade=g))
+    print(f"  drtid: {len(recs)} records from {len(csvs)} csv, {miss} missing; cols={list(d.columns) if csvs else []}")
+    return recs
+
+
+def _subfolder_loader(root, dataset, sub, mapping):
+    base = [d for d in Path(root).rglob(sub) if d.is_dir()]
+    if not base:
+        print(f"  {dataset}: folder {sub} not found")
+        return []
+    return _folder_class_loader(base[0], dataset, mapping)
+
+
+def load_lag(root) -> list[dict]:
+    """LAG (Li et al., CVPR 2019 / TMI 2020; Beijing Tongren): 4 854 photos, 1 711 glaucoma."""
+    return _subfolder_loader(root, "lag", "LAG", {"glaucoma": (-1, 1, -1), "normal": (-1, 0, -1)})
+
+
+def load_acrima(root) -> list[dict]:
+    """ACRIMA (Spain, 705 photos, 396 glaucoma). RIM-ONE and DRISHTI from the same Kaggle bundle are NOT used:
+    RIM-ONE stays an external test, DRISHTI is already inside SMDG."""
+    return _subfolder_loader(root, "acrima", "ACRIMA", {"glaucoma": (-1, 1, -1), "normal": (-1, 0, -1)})
+
+
+def load_edid(root) -> list[dict]:
+    """Eye Disease Image Dataset (Mendeley, Bangladesh, CC BY 4.0): Original_Dataset only (no augmented copies)."""
+    base = [d for d in Path(root).rglob("Original_Dataset") if d.is_dir()]
+    if not base:
+        print("  edid: Original_Dataset not found")
+        return []
+    return _folder_class_loader(base[0], "edid", {
+        "diabetic retinopathy": (1, -1, -1), "glaucoma": (-1, 1, -1), "healthy": (0, 0, 0)})
+
+
+SOURCES_V5 = {
+    "messidor2": "mariaherrerot/messidor2preprocess",
+    "drtid": "arifulislamopi/drtid-data",
+    "lag": "realhaadkhan/acrima-rim-one-drishti-gs-lag",
+    "acrima": "realhaadkhan/acrima-rim-one-drishti-gs-lag",
+    "edid": "abhinav099802/eye-disease-image-dataset",
+}
+V5_EXTRA_INPUTS = ["google-brain/messidor2-dr-grades"]
+
+
 LOADERS = {
     "eyepacs_aptos": load_eyepacs_aptos,
     "ddr": load_ddr,
@@ -378,6 +491,11 @@ LOADERS = {
     "deepdrid": load_deepdrid,
     "eyedis": load_eyedis,
     "cataract_jr": load_cataract_jr,
+    "messidor2": load_messidor2,
+    "drtid": load_drtid,
+    "lag": load_lag,
+    "acrima": load_acrima,
+    "edid": load_edid,
 }
 
 
@@ -811,5 +929,115 @@ def build_labels_v4(drive_dir, seed=2026, val_frac=0.12, test_frac=0.10):
     out = pd.concat([old, new[old.columns.drop("version").tolist() + ["version"]]], ignore_index=True)
     out.to_csv(Path(drive_dir) / "labels_v4.csv", index=False)
     print("  v4 total", len(out), out.groupby(["version", "split"]).size().to_dict())
+    summarize(out)
+    return out
+
+
+# ----------------------------------------------------------------------------- v5: add sources on top of v4
+def process_sources(keys_to_slug: dict, work_dir, drive_dir):
+    """Same as process_v4_sources, for any {key: slug} dict (several keys may share one slug)."""
+    parts = Path(drive_dir) / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    for key, slug in keys_to_slug.items():
+        if (parts / f"{key}.csv").exists():
+            print(f"[{key}] done before, skip")
+            continue
+        t0 = time.time()
+        try:
+            root = _resolve_root(slug)
+            print(f"[{key}] root={root}")
+            recs = LOADERS[key](root)
+        except Exception as e:  # one broken source must not kill the whole build
+            print(f"[{key}] FAILED: {type(e).__name__}: {e}")
+            continue
+        if not recs:
+            print(f"[{key}] 0 records — skipped")
+            continue
+        df, thumbs = process_images(recs, str(work_dir))
+        np.save(parts / f"{key}_thumbs.npy", thumbs)
+        df.to_csv(parts / f"{key}.csv", index=False)
+        print(f"[{key}] {len(df)} images in {(time.time()-t0)/60:.1f} min", flush=True)
+
+
+def thumbs_from_images(paths, data_dir, workers=None):
+    """Recompute the 48x48 high-pass thumbnails from already cropped 512 px images (for duplicate search)."""
+    workers = workers or os.cpu_count() or 2
+    def one(p):
+        img = cv2.imread(os.path.join(data_dir, p), cv2.IMREAD_COLOR)
+        if img is None:
+            return np.zeros((48, 48), np.float16)
+        return fingerprint(img)[1]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(workers * 2) as ex:
+        out = list(tqdm(ex.map(one, paths, chunksize=64), total=len(paths), desc="thumbs"))
+    return np.stack(out)
+
+
+def merge_new_sources(old: pd.DataFrame, old_th: np.ndarray, parts_dir, keys, tag: str,
+                      seed=2026, val_frac=0.12, test_frac=0.10) -> pd.DataFrame:
+    """Old rows keep their split and version. New rows that duplicate an old image are dropped (labels only fill
+    unknown labels of old train/val rows, never test). New-only rows are split by patient with a string hash."""
+    parts = Path(parts_dir) / "parts"
+    keys = [k for k in keys if (parts / f"{k}.csv").exists()]
+    assert keys, "no new sources were processed"
+    new = pd.concat([pd.read_csv(parts / f"{k}.csv") for k in keys], ignore_index=True)
+    new_th = np.concatenate([np.load(parts / f"{k}_thumbs.npy") for k in keys])
+    n_old = len(old)
+    allp = np.concatenate([old["phash"].values, new["phash"].values]).astype(np.int64).view(np.uint64)
+    pairs = find_duplicates(allp, np.concatenate([old_th, new_th]).astype(np.float16))
+    n = n_old + len(new)
+    dsu = DSU(n)
+    for a, b in pairs:
+        dsu.union(a, b)
+    members = defaultdict(list)
+    for i in range(n):
+        members[dsu.find(i)].append(i)
+    prio = {d: i for i, d in enumerate(DATASET_PRIORITY)}
+    drop_new, filled = set(), Counter()
+    old, new = old.copy(), new.copy()
+    for idx in members.values():
+        if len(idx) < 2:
+            continue
+        olds = [i for i in idx if i < n_old]
+        news = [i - n_old for i in idx if i >= n_old]
+        if not news:
+            continue
+        if olds:
+            drop_new.update(news)
+            for oi in olds:
+                if old.at[oi, "split"] not in ("train", "val"):
+                    continue
+                for col in LABEL_COLS:
+                    if old.at[oi, col] < 0:
+                        vals = [new.at[j, col] for j in news if new.at[j, col] >= 0]
+                        if vals and len(set(vals)) == 1:
+                            old.at[oi, col] = vals[0]
+                            filled[col] += 1
+        else:
+            news.sort(key=lambda j: prio.get(new.at[j, "dataset"], 99))
+            k = news[0]
+            for col in LABEL_COLS:
+                if new.at[k, col] < 0:
+                    vals = [new.at[j, col] for j in news if new.at[j, col] >= 0]
+                    if vals and len(set(vals)) == 1:
+                        new.at[k, col] = vals[0]
+            drop_new.update(news[1:])
+    print(f"  {tag}: duplicate pairs {len(pairs)}; new rows dropped as duplicates {len(drop_new)}; "
+          f"old train/val labels filled {dict(filled)}")
+    new = new.iloc[[j for j in range(len(new)) if j not in drop_new]].reset_index(drop=True)
+    fix = (new["dr"] < 0) & (new["dr_grade"] >= 0)
+    new.loc[fix, "dr"] = (new.loc[fix, "dr_grade"] >= 1).astype(int)
+
+    def bucket(key):
+        h = int(hashlib.md5(f"{seed}-{tag}-{key}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+        return "test" if h < test_frac else ("val" if h < test_frac + val_frac else "train")
+    new["split"] = [bucket(p) for p in new["patient"].astype(str)]
+    new["group"] = f"{tag}_" + new["patient"].astype(str)
+    new["version"] = tag
+    if "version" not in old.columns:
+        old["version"] = "old"
+    cols = old.columns.tolist()
+    out = pd.concat([old, new.reindex(columns=cols)], ignore_index=True)
+    print(f"  {tag} total", len(out), out.groupby(["version", "split"]).size().to_dict())
     summarize(out)
     return out

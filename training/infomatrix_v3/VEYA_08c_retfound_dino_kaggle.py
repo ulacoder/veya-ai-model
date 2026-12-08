@@ -1,7 +1,7 @@
-# VEYA 08c: RETFound-DINOv2 (YukunZhou/RETFound_dinov2_meh, advice of Yukun Zhou, 08.12.2026) on dataset v4.
-# Same data as 08b. GPU0: 448 px, GPU1: 224 px -> answers "does a larger input help small DR lesions?".
+# VEYA 08c: RETFound-DINOv2 (YukunZhou/RETFound_dinov2_meh, advice of Yukun Zhou, 08.12.2026) on dataset v5 (or v4).
+# Data: v5 if the 08a5 output is attached (else v4). GPU0: 448 px, GPU1: 224 px -> answers "does a larger input help small DR lesions?".
 # Kaggle, GPU T4 x2, Internet ON, secret HF_TOKEN (access to RETFound_dinov2_meh must be granted on Hugging Face).
-# Attach: output of "VEYA 08a data v4". Save Version -> Save & Run All (background, 12 h).
+# Attach: outputs of "VEYA 08a data v4" and "VEYA 08a5 data v5". Save Version -> Save & Run All (background, 12 h).
 import os, sys, glob, time, tarfile, subprocess, shutil, json
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'timm', 'kagglehub'], check=True)
 if not os.path.exists('/tmp/vr'):
@@ -19,24 +19,24 @@ except Exception as e:
 DATA, PARTS, OUT = '/tmp/veya_data', '/tmp/veya_parts', '/kaggle/working/veya_out'
 os.makedirs(DATA, exist_ok=True); os.makedirs(OUT, exist_ok=True)
 T0 = time.time()
-lab = glob.glob('/kaggle/input/**/labels_v4.csv', recursive=True)[0]
-src = os.path.dirname(lab)
-for t in ('img_new.tar', 'img_v2.tar'):
-    p = os.path.join(src, t)
-    if os.path.exists(p):
-        with tarfile.open(p) as tar:
-            tar.extractall(DATA)
-        print('extracted', t, f'{(time.time()-T0)/60:.0f} min', flush=True)
-if not os.path.exists(os.path.join(src, 'img_v2.tar')):
+labs = glob.glob('/kaggle/input/**/labels_v5.csv', recursive=True) or glob.glob('/kaggle/input/**/labels_v4.csv', recursive=True)
+lab = labs[0]
+print('labels:', lab, flush=True)
+tars = sorted(glob.glob('/kaggle/input/**/img_*.tar', recursive=True))
+for p in tars:
+    with tarfile.open(p) as tar:
+        tar.extractall(DATA)
+    print('extracted', os.path.basename(p), f'{(time.time()-T0)/60:.0f} min', flush=True)
+if not any(p.endswith('img_v2.tar') for p in tars):
     import data_prep as D
     D.run_all(work_dir=DATA, drive_dir=PARTS, delete_raw=False)
-L = pd.read_csv(lab)
+L = pd.read_csv(lab, low_memory=False)
 miss = [p for p in L.path if not os.path.exists(os.path.join(DATA, p))]
-print('labels_v4:', len(L), L.groupby(['version', 'split']).size().to_dict(), '| missing images:', len(miss), flush=True)
+print('labels:', len(L), L.groupby(['version', 'split']).size().to_dict(), '| missing images:', len(miss), flush=True)
 assert len(miss) < 50, miss[:10]
 L = L[~L.path.isin(miss)]
 L.to_csv(f'{DATA}/labels.csv', index=False)
-shutil.copy(lab, f'{OUT}/labels_v4.csv')
+shutil.copy(lab, f'{OUT}/' + os.path.basename(lab))
 
 RUN = r'''
 import sys, json; sys.path.insert(0, "/tmp/vr/training/veya_v2")
