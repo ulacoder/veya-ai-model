@@ -57,6 +57,10 @@ MODELS = {
                       samples_per_epoch=12000, kwargs=dict(img_size=448), drop_path=0.2, layer_decay=0.75,
                       hf=("YukunZhou/RETFound_dinov2_meh", "RETFound_dinov2_meh.pth"), grad_ckpt=True),
 }
+# 08f ablation on dataset v5: the same EfficientNetV2-S with and without the smartphone-adapter simulation
+# (VEYA_ADAPTER_AUG is set per process: 0.5 for effv2s_ad, 0 for effv2s_v5).
+MODELS["effv2s_v5"] = dict(MODELS["effv2s"])
+MODELS["effv2s_ad"] = dict(MODELS["effv2s"])
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
 STD = np.array([0.229, 0.224, 0.225], np.float32) * 255
@@ -150,11 +154,12 @@ def adapter_sim(img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 class FundusDS(Dataset):
-    def __init__(self, df: pd.DataFrame, root: str, size: int, train: bool):
+    def __init__(self, df: pd.DataFrame, root: str, size: int, train: bool, sim_seed: int | None = None):
         self.paths = [os.path.join(root, p) for p in df["path"].values]
         self.y = df[HEADS].values.astype(np.int64)
         self.size = size
         self.train = train
+        self.sim_seed = sim_seed  # evaluation through a fixed, reproducible adapter simulation
 
     def __len__(self):
         return len(self.paths)
@@ -168,6 +173,8 @@ class FundusDS(Dataset):
                 img = adapter_sim(img, rng)
         else:
             img = img.astype(np.float32)
+            if self.sim_seed is not None:
+                img = adapter_sim(img, np.random.default_rng(self.sim_seed * 1_000_003 + i))
         img = ((img - MEAN) / STD).astype(np.float32)
         x = torch.from_numpy(np.ascontiguousarray(img.transpose(2, 0, 1)))
         return x, torch.from_numpy(self.y[i])
@@ -398,9 +405,9 @@ class EMA:
 
 # ============================================================================ train / eval
 @torch.no_grad()
-def predict(model, df, root, size, bs=32, tta=True, device="cuda", return_emb=False, workers=2):
+def predict(model, df, root, size, bs=32, tta=True, device="cuda", return_emb=False, workers=2, sim_seed=None):
     model.eval()
-    dl = DataLoader(FundusDS(df, root, size, train=False), batch_size=bs, shuffle=False,
+    dl = DataLoader(FundusDS(df, root, size, train=False, sim_seed=sim_seed), batch_size=bs, shuffle=False,
                     num_workers=workers, pin_memory=True)
     outs = {k: [] for k in HEADS}
     embs = []
@@ -570,11 +577,13 @@ def export_predictions(key: str, data_dir="/content/veya_data", drive_dir="/cont
     pred_dir = Path(drive_dir) / "preds"
     pred_dir.mkdir(parents=True, exist_ok=True)
     for sp in splits:
-        d = df[df.split == sp].reset_index(drop=True)
+        # "<split>_ad": the same images passed through a fixed simulation of the smartphone adapter
+        base, sim = (sp[:-3], 20261209) if sp.endswith("_ad") else (sp, None)
+        d = df[df.split == base].reset_index(drop=True)
         if not len(d):
             continue
         r = predict(model, d, data_dir, ck["cfg"]["size"], bs=ck["cfg"]["bs"] * 2, tta=True,
-                    device=device, return_emb=True, workers=workers)
+                    device=device, return_emb=True, workers=workers, sim_seed=sim)
         np.savez_compressed(pred_dir / f"{key}_{sp}.npz", image_id=d["image_id"].values, **r)
         met = compute_metrics(r, d[HEADS].values)
         print(f"[{key}] {sp}: " + ", ".join(f"{k}={v:.4f}" for k, v in met.items()))
