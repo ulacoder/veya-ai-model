@@ -16,14 +16,17 @@ import numpy as np, pandas as pd
 from sklearn.metrics import roc_auc_score
 import brain as B, viz as V
 
-OUT = '/kaggle/working/r08d'
+OUT = os.environ.get('VEYA_EVAL_OUT', '/kaggle/working/r08d')
 PD = '/tmp/preds'
 os.makedirs(OUT, exist_ok=True); os.makedirs(PD, exist_ok=True)
-for f in glob.glob('/kaggle/input/**/preds/*.npz', recursive=True):
-    shutil.copy(f, PD)
+if os.environ.get('VEYA_PREDS_DIR'):
+    PD = os.environ['VEYA_PREDS_DIR']  # predictions already merged by 08e
+else:
+    for f in glob.glob('/kaggle/input/**/preds/*.npz', recursive=True):
+        shutil.copy(f, PD)
 models = sorted({os.path.basename(f).rsplit('_', 1)[0].replace('_test', '') for f in glob.glob(f'{PD}/*_val.npz')})
 print('models with predictions:', models, flush=True)
-lab = pd.read_csv(glob.glob('/kaggle/input/**/labels_v5.csv', recursive=True)[0], low_memory=False)
+lab = pd.read_csv(os.environ.get('VEYA_LABELS') or glob.glob('/kaggle/input/**/labels_v5.csv', recursive=True)[0], low_memory=False)
 L = lab.set_index('image_id')
 rng = np.random.default_rng(0)
 SENS_TARGET = 0.87
