@@ -183,10 +183,10 @@ def glow_overlay(img_rgb, cam):
     return np.clip(base * (1 - m) + heat * m, 0, 255).astype(np.uint8)
 
 
-def gradcam_slide(models: dict, examples: list[dict], local_dir, out_png, device="cpu", max_cols=6):
-    """Слайд 16:9 — сверху снимок, снизу куда смотрит ИИ (консенсус всех моделей)."""
-    order = ["нет ДР", "ДР 2 (умеренная)", "ДР 4 (пролиферативная)", "ДР 3 (тяжёлая)", "Глаукома", "Катаракта",
-             "ДР 1 (лёгкая)"]
+def gradcam_slide(models: dict, examples: list[dict], local_dir, out_png, device="cpu", max_cols=7):
+    """Слайд 16:9 — сверху снимок, снизу куда смотрит ИИ (консенсус всех моделей).
+    Стадии ДР идут по порядку 0→4, затем глаукома и катаракта."""
+    order = GRADE_RU + ["Глаукома", "Катаракта"]
     chosen, used = [], set()
     for t in order:
         for e in examples:
