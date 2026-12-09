@@ -37,6 +37,9 @@ print('copied preds:', sorted(src), flush=True)
 # 08b models: add predictions on the v5-only rows of val and test
 new = L[(L.version == 'v5') & L.split.isin(['val', 'test'])]
 print('v5-only rows:', new.groupby('split').size().to_dict(), flush=True)
+miss = (~new['path'].map(lambda p: os.path.exists(os.path.join(DATA, p)))).mean()
+print(f'v5 images missing: {miss:.1%}', flush=True)
+assert miss < 0.02, 'img_v5.tar not attached: add the output of VEYA 08a5 data v5 as input'
 loaded = {}
 for key in ['effv2s', 'convnext', 'vit']:
     ck_path = next(iter(glob.glob(f'/kaggle/input/**/models/{key}/best.pt', recursive=True)), None)
