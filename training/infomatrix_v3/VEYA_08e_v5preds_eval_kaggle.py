@@ -61,23 +61,46 @@ for key in ['effv2s', 'convnext', 'vit']:
         print(f'[{key}] v5-only {sp} (n={len(d)}): ' + ', '.join(f'{k}={v:.4f}' for k, v in met.items()), flush=True)
     print(f'{key} done, {(time.time()-T0)/60:.0f} min', flush=True)
 
-# evaluation on the merged predictions (same code as 08d)
-os.environ['VEYA_PREDS_DIR'] = PD
-os.environ['VEYA_EVAL_OUT'] = OUT
-os.environ['VEYA_LABELS'] = lab_path
-code = open('/tmp/vr/training/infomatrix_v3/VEYA_08d_eval_kaggle.py').read()
-code = code[code.index('import numpy as np, pandas as pd'):]
-exec(compile(code, '08d', 'exec'))
+# keep the merged predictions in the output (so they survive any later hang)
+os.makedirs(f'{OUT}/preds', exist_ok=True)
+for f in glob.glob(f'{PD}/*.npz'):
+    shutil.copy(f, f'{OUT}/preds/')
+del loaded
+torch.cuda.empty_cache()
 
-# Grad-CAM consensus slide (CNNs + ViT of 08b), examples from the internal test and IDRiD
-try:
-    import viz as V
-    import brain as B
-    P = {s: B.load_preds(PD, ['effv2s'], s)['effv2s'] for s in ['test', 'test_ext']}
-    ex = V.pick_examples(L, P, DATA)
-    V.gradcam_slide(loaded, ex, DATA, f'{OUT}/gradcam_slide.png', device=dev)
-    V.gradcam_figure(loaded, ex[:8], DATA, f'{OUT}/gradcam_per_model.png', device=dev)
-    print('Grad-CAM done', flush=True)
-except Exception as e:
-    print('Grad-CAM failed:', type(e).__name__, e, flush=True)
+# evaluation (08d code) and Grad-CAM run in fresh processes with a time limit:
+# in v2 of this notebook the figures step hung for 35+ min inside the training process
+env = dict(os.environ, VEYA_PREDS_DIR=PD, VEYA_EVAL_OUT=OUT, VEYA_LABELS=lab_path, MPLBACKEND='Agg')
+def run(cmd, limit):
+    try:
+        subprocess.run(cmd, env=env, timeout=limit, check=False)
+    except subprocess.TimeoutExpired:
+        print(f'TIMEOUT after {limit}s:', cmd[-1][:80], flush=True)
+
+run([sys.executable, '-u', '/tmp/vr/training/infomatrix_v3/VEYA_08d_eval_kaggle.py'], 1500)
+print(f'eval finished, {(time.time()-T0)/60:.0f} min', flush=True)
+
+GC = r"""
+import os, sys, glob, numpy as np, pandas as pd, torch
+sys.path.insert(0, '/tmp/vr/training/veya_v2')
+import train as T, viz as V, brain as B
+PD, OUT, DATA = os.environ['VEYA_PREDS_DIR'], os.environ['VEYA_EVAL_OUT'], '/tmp/veya_data'
+L = pd.read_csv(os.environ['VEYA_LABELS'], low_memory=False)
+dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+models = {}
+for key in ['effv2s', 'convnext', 'vit']:
+    f = glob.glob(f'/kaggle/input/**/models/{key}/best.pt', recursive=True)
+    if not f: continue
+    ck = torch.load(f[0], map_location='cpu', weights_only=False)
+    m = T.build_model(key, pretrained=False); m.load_state_dict(ck['model']); m.to(dev).eval()
+    models[key] = (m, ck['cfg']['size'])
+P = {s: B.load_preds(PD, ['effv2s'], s)['effv2s'] for s in ['test', 'test_ext']}
+ex = V.pick_examples(L, P, DATA)
+print('Grad-CAM examples:', [e['title'] for e in ex], flush=True)
+V.gradcam_slide(models, ex, DATA, f'{OUT}/gradcam_slide.png', device=dev)
+V.gradcam_figure(models, ex[:8], DATA, f'{OUT}/gradcam_per_model.png', device=dev)
+print('Grad-CAM done', flush=True)
+"""
+open('/tmp/gc.py', 'w').write(GC)
+run([sys.executable, '-u', '/tmp/gc.py'], 1200)
 print(f'DONE 08e in {(time.time()-T0)/60:.0f} min')
