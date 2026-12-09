@@ -105,6 +105,50 @@ def augment(img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return np.clip(img, 0, 255)
 
 
+# Probability of the smartphone-adapter simulation (0 = off, so earlier runs are unchanged).
+ADAPTER_AUG = float(os.environ.get("VEYA_ADAPTER_AUG", "0"))
+
+
+def adapter_sim(img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Make a desktop fundus photo look like a photo through the Veya smartphone adapter:
+    smaller field of view, strong vignetting, a specular glare spot from the phone LED, defocus,
+    warm/cold white balance, sensor noise and JPEG compression. Disease signs are left untouched
+    (no cutting of the optic disc or macula region)."""
+    s = img.shape[0]
+    img = img.astype(np.float32)
+    yy, xx = np.mgrid[0:s, 0:s].astype(np.float32)
+    cx, cy = s / 2 + rng.uniform(-0.03, 0.03, 2) * s
+    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / (s / 2)
+    # field of view: the adapter sees a smaller circle
+    fov = rng.uniform(0.80, 1.0)
+    mask = np.clip((fov - r) / 0.04, 0, 1)
+    # vignetting
+    vig = 1 - rng.uniform(0.25, 0.6) * np.clip(r / fov, 0, 1) ** rng.uniform(1.5, 3.0)
+    img = img * (mask * vig)[..., None]
+    # specular glare from the phone flashlight
+    if rng.random() < 0.6:
+        gx, gy = cx + rng.uniform(-0.35, 0.35) * s, cy + rng.uniform(-0.35, 0.35) * s
+        sx, sy = rng.uniform(0.02, 0.08, 2) * s
+        glare = np.exp(-(((xx - gx) / sx) ** 2 + ((yy - gy) / sy) ** 2))
+        img = img + glare[..., None] * rng.uniform(80, 200) * mask[..., None]
+    # white balance of a phone camera
+    img *= np.array([rng.uniform(0.9, 1.15), rng.uniform(0.9, 1.08), rng.uniform(0.8, 1.05)])[None, None, :]
+    # defocus / motion blur
+    if rng.random() < 0.5:
+        k = int(rng.choice([3, 5, 7]))
+        img = cv2.GaussianBlur(img, (k, k), 0)
+    # sensor noise
+    img = img + rng.normal(0, rng.uniform(2, 7), img.shape)
+    img = np.clip(img, 0, 255)
+    # JPEG compression
+    if rng.random() < 0.6:
+        q = int(rng.integers(35, 85))
+        ok, buf = cv2.imencode(".jpg", img.astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, q])
+        if ok:
+            img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED).astype(np.float32)
+    return img
+
+
 class FundusDS(Dataset):
     def __init__(self, df: pd.DataFrame, root: str, size: int, train: bool):
         self.paths = [os.path.join(root, p) for p in df["path"].values]
@@ -120,6 +164,8 @@ class FundusDS(Dataset):
         if self.train:
             rng = np.random.default_rng((os.getpid() * 1_000_003 + i * 7919 + int(time.time() * 1e6)) % 2**32)
             img = augment(img, rng)
+            if ADAPTER_AUG > 0 and rng.random() < ADAPTER_AUG:
+                img = adapter_sim(img, rng)
         else:
             img = img.astype(np.float32)
         img = ((img - MEAN) / STD).astype(np.float32)
