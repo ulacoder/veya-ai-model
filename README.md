@@ -1,25 +1,50 @@
-# VEYA Fundus Inference API
+# Veya AI — screening for diabetic retinopathy, glaucoma and cataract
 
-FastAPI service for the VEYA fundus model.
+Veya is a 3D-printed adapter that turns a smartphone into a fundus camera, plus an AI that reads the photo and checks it
+for three eye diseases: **diabetic retinopathy (DR), glaucoma and cataract**. The goal is screening in clinics and
+villages that have no ophthalmologist; a positive or uncertain answer means "refer to an eye doctor", not a diagnosis.
 
-**Current model: VEYA v2** — EfficientNetV2-S, 512×512, multi-task: DR yes/no + DR grade 0–4, glaucoma, cataract.
-Trained on 6 public datasets (EyePACS/APTOS, DDR, ODIR-5K, SMDG, AIROGS) with near-duplicate removal and a patient-level split; IDRiD and PAPILA are held out as an external test.
-The server runs `model_bundle/model.onnx` with ONNX Runtime — no PyTorch at runtime, ~310 MB peak RAM.
+Team: Ulagat Nurtas and Abilmansur Tolendi, NIS Kokshetau, Kazakhstan. Project started in June 2026.
 
-## Honest test metrics (VEYA v2, single model)
+## Latest results (research ensemble, December 2026)
 
-| | AUC | Accuracy | Sensitivity | Specificity | Accuracy on confident answers (share) |
-|---|---|---|---|---|---|
-| DR, internal test (n=11 183) | 0.939 | 89.7% | 84.6% | 91.9% | 94.5% (75%) |
-| Glaucoma, internal test (n=2 036) | 0.972 | 91.1% | 91.8% | 90.9% | 96.2% (88%) |
-| Cataract, internal test (n=730) | 0.964 | 98.9% | 85.3% | 99.6% | 98.9% (100%) |
-| DR, external IDRiD (n=510) | 0.973 | 85.3% | 98.8% | 57.7% | 88.8% (89%) |
-| Glaucoma, external PAPILA (n=420) | 0.820 | 32.4% | 95.4% | 15.9% | 54.7% (25%) |
+Seven neural networks were trained on **236,367 retinal photos** from 15 public datasets (EyePACS, APTOS, DDR, ODIR,
+SMDG, AIROGS, JustRAIGS, DeepDRiD, Eye Diseases Classification, Cataract Dataset, Messidor-2, DRTiD, LAG, ACRIMA,
+Eye Disease Image Dataset):
+near-duplicates removed, split by patient. Ensemble members and thresholds were chosen on validation only;
+the test sets were looked at once, for this report.
 
-DR grade 0–4 (internal): accuracy 84.2%, quadratic kappa 0.847. Glaucoma does not yet transfer well to PAPILA
-(over-calls glaucoma on that camera) — treat glaucoma output as "refer for check", not a diagnosis.
-Thresholds and the "doubt zone" (answers inside it are returned as `uncertain` → refer to a doctor) are in
-`model_bundle/model_config.json` and served at `GET /model`.
+| Disease | Internal test (new patients) | External test (other clinics, never used in training) |
+|---|---|---|
+| DR that needs a doctor (grade ≥ 2) | finds 87 of 100 sick, clears 94 of 100 healthy (AUC 0.964, n = 11,902) | **finds 95 of 100 sick, clears 84 of 100 healthy** (AUC 0.976, IDRiD, India, n = 510) |
+| Glaucoma | finds 85 of 100 sick, clears 96 of 100 healthy (AUC 0.977, n = 12,266) | AUC 0.860 (PAPILA, Spain, n = 420) — the validation threshold does not transfer to this camera yet |
+| Cataract | finds 82 of 100 sick, clears 99.9% of healthy (AUC 0.994, n = 914) | no public external set with cataract labels |
+
+For reference, IDx-DR (the first FDA-cleared autonomous DR system) reported 87.2% sensitivity and 90.7% specificity.
+95% confidence intervals, per-model numbers and ROC curves are in `training/infomatrix_v3` (notebooks 08d/08e).
+
+Models: EfficientNetV2-S (512 px), ConvNeXt-Small (384 px), ViT-B/14 DINOv2 (224 px) and RETFound-DINOv2
+ViT-L (224 and 448 px; foundation model of Moorfields / UCL, weights `YukunZhou/RETFound_dinov2_meh`).
+Final ensemble: DR — EfficientNetV2-S + ConvNeXt; glaucoma — RETFound-DINOv2 + EfficientNetV2-S; cataract — ViT.
+
+![Where the AI looks](docs/img/gradcam_v5.jpg)
+
+Grad-CAM of three models: for glaucoma the network looks at the optic disc, for DR at haemorrhages and exudates,
+for cataract at the haze over the whole image.
+
+**Known gaps.** All training photos come from desk fundus cameras. Thresholds for a new camera (including the Veya
+adapter) must be calibrated on a local set of adapter photos with an ophthalmologist's diagnosis; this is the next step,
+together with a clinic pilot. A study of training with a simulated smartphone-adapter look (vignetting, LED glare,
+blur, noise) is running (notebook 08f).
+
+The live API below still serves the earlier v3 ensemble; the models above will replace it after the adapter study.
+
+## Training code
+
+- `training/veya_v2/` — data preparation (`data_prep.py`), multi-task training (`train.py`: DR grade 0–4, DR,
+  glaucoma, cataract), the MLP "brain" (`brain.py`) and figures (`viz.py`: ROC, UMAP, Grad-CAM).
+- `training/infomatrix_v3/` — Kaggle notebooks, run in order: 08a/08a5 build the dataset, 08b/08c/08f train,
+  08d/08e/08g evaluate. Each notebook is one line that pulls its script from this repository.
 
 ## Endpoints
 
