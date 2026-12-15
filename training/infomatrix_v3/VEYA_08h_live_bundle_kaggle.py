@@ -170,13 +170,16 @@ EN = ens.Ensemble(__import__('pathlib').Path(E), M.crop_fundus)
 ids_e, Pe = mean_probs('test_ext', list(LIVE.values()))
 pick = rng.choice(len(ids_e), min(150, len(ids_e)), replace=False)
 diff = {k: [] for k in ['dr', 'cataract']}
-for j in pick:
-    out, _, op = EN.predict(Image.open(os.path.join(DATA, L.loc[ids_e[j], 'path'])).convert('RGB'))
-    srv = {k: np.mean([o['probs'][k] for o in op.values()]) for k in ['dr', 'cataract']}
-    for k in diff:
-        diff[k].append(abs(srv[k] - Pe[k][j]))
-R['parity_server_vs_pytorch'] = {k: {'mean_abs': round(float(np.mean(v)), 4), 'p95_abs': round(float(np.percentile(v, 95)), 4)}
-                                 for k, v in diff.items()}
+try:
+    for j in pick:
+        # Ensemble.predict -> (outputs, cam image, members); outputs['dr'] / ['cataract'] = mean of the 3 networks
+        out, _, members = EN.predict(Image.open(os.path.join(DATA, L.loc[ids_e[j], 'path'])).convert('RGB'))
+        for k in diff:
+            diff[k].append(abs(float(out[k][0]) - Pe[k][j]))
+    R['parity_server_vs_pytorch'] = {k: {'mean_abs': round(float(np.mean(v)), 4), 'p95_abs': round(float(np.percentile(v, 95)), 4)}
+                                     for k, v in diff.items()}
+except Exception as e:  # the bundle is still written below
+    R['parity_server_vs_pytorch'] = f'failed: {type(e).__name__}: {e}'
 log('parity', R['parity_server_vs_pytorch'])
 
 # ---------------------------------------------------------------- bundle for GitHub (files < 95 MB)
