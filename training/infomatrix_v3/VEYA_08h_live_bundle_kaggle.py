@@ -9,6 +9,7 @@
 # answers as PyTorch, and test / external / simulated-adapter numbers for the report.
 # Kaggle, CPU. Attach outputs of 08a, 08a5 (images), 08b (convnext, vit), 08e (merged predictions), 08f (effv2s_ad).
 import os, sys, glob, json, time, shutil, tarfile, subprocess
+os.environ.setdefault('ORT_THREADS', str(os.cpu_count() or 4))  # all cores for the disc model and the parity check
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnx', 'onnxruntime==1.20.1', 'fastapi', 'timm'], check=False)
 for repo, branch, d in [('veya-ai-model', 'master', '/tmp/vm'), ('veya-ai-model', 'data-v4-08.12', '/tmp/vr')]:
     if not os.path.exists(d):
@@ -88,7 +89,9 @@ DM = disc_mod.DiscModel(__import__('pathlib').Path('/tmp/vm/model_bundle/ensembl
 
 def disc_votes(ids):
     v = []
-    for i in ids:
+    for n, i in enumerate(ids):
+        if n % 500 == 0:
+            log(f'disc model {n}/{len(ids)}')
         try:
             v.append(float(DM.predict(Image.open(os.path.join(DATA, L.loc[i, 'path'])).convert('RGB'))['glaucoma']))
         except Exception:
@@ -104,7 +107,7 @@ for k in ['dr', 'cataract']:
     TH[k] = B.best_threshold(y[m], Pv[k][m]); ZN[k] = list(B.doubt_zone(y[m], Pv[k][m], TH[k]))
 yg = labels(ids_v, 'glaucoma'); mg = np.where(yg >= 0)[0]
 rng = np.random.default_rng(0)
-samp = rng.choice(mg, min(4000, len(mg)), replace=False)
+samp = rng.choice(mg, min(3000, len(mg)), replace=False)
 dv = disc_votes(ids_v[samp]); ok = ~np.isnan(dv)
 p4 = (3 * Pv['glaucoma'][samp][ok] + dv[ok]) / 4; y4 = yg[samp][ok]
 TH['glaucoma'] = B.best_threshold(y4, p4); ZN['glaucoma'] = list(B.doubt_zone(y4, p4, TH['glaucoma']))
@@ -157,7 +160,7 @@ cfg['metrics'] = {'source': 'Kaggle notebook VEYA 08h (December 2026)',
 cfg['decision_note'] = ('DR and cataract = mean of 3 full-image models: EfficientNetV2-S trained on 236k images with a '
                         'smartphone-adapter simulation (08f), ConvNeXt-Small and ViT-B/14 DINOv2 trained on 222k images (08b). '
                         'Glaucoma = equal mean of 4 votes (the 3 models + the optic-disc close-up model, unchanged from v3). '
-                        'Thresholds and doubt zones chosen on validation only (glaucoma: random 4000 validation images, '
+                        'Thresholds and doubt zones chosen on validation only (glaucoma: random 3000 validation images, '
                         'because the disc model is slow on CPU). Notebook 08h.')
 json.dump(cfg, open(f'{E}/ensemble.json', 'w'), ensure_ascii=False, indent=1)
 
