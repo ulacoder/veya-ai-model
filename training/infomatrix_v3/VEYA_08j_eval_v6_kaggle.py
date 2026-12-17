@@ -22,7 +22,9 @@ os.makedirs(f'{OUT}/preds', exist_ok=True)
 log = lambda *a: print(f'[{(time.time()-T0)/60:4.0f} min]', *a, flush=True)
 NB = [d for d in glob.glob('/kaggle/input/notebooks/*/*') + glob.glob('/kaggle/input/veya-*') if os.path.isdir(d)]
 log('notebook inputs:', [os.path.basename(d) for d in NB])
-rglob = lambda pat: [f for d in NB for f in glob.glob(f'{d}/**/{pat}', recursive=True)]
+# shallow patterns only: some notebook outputs hold huge image folders, a recursive walk never finishes
+rglob = lambda pat: [f for d in NB for depth in ('', '*/', '*/preds/', 'preds/', '*/*/preds/', '*/*/')
+                     for f in glob.glob(f'{d}/{depth}{pat}')]
 L = pd.read_csv(rglob('labels_v6.csv')[0], low_memory=False)
 L['src'] = np.where(L.dataset.isin(['smdg', 'chaksu']), L.subset.astype(str), L.dataset.astype(str))
 L = L.set_index('image_id')
