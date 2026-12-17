@@ -20,7 +20,8 @@ T0 = time.time()
 OUT = '/kaggle/working/r08j'
 os.makedirs(f'{OUT}/preds', exist_ok=True)
 log = lambda *a: print(f'[{(time.time()-T0)/60:4.0f} min]', *a, flush=True)
-NB = [d for d in glob.glob('/kaggle/input/notebooks/*/*') + glob.glob('/kaggle/input/veya-*') if os.path.isdir(d)]
+NB = [d for d in glob.glob('/kaggle/input/notebooks/*/*') + glob.glob('/kaggle/input/veya-*') if os.path.isdir(d)
+      and any(k in os.path.basename(d) for k in ('08e', '08f', '08i'))]
 log('notebook inputs:', [os.path.basename(d) for d in NB])
 # shallow patterns only: some notebook outputs hold huge image folders, a recursive walk never finishes
 rglob = lambda pat: [f for d in NB for depth in ('', '*/', '*/preds/', 'preds/', '*/*/preds/', '*/*/')
@@ -34,6 +35,7 @@ TASKS = ['dr', 'glaucoma', 'cataract']
 
 # ---------------------------------------------------------------- merge predictions (old rows + new v6 rows)
 files = {}
+log('npz files:', len(rglob('*.npz')))
 for f in rglob('*.npz'):
     b = os.path.basename(f)[:-4]
     if b.startswith('ensemble_'):
@@ -42,9 +44,11 @@ for f in rglob('*.npz'):
 
 
 def load_one(f):
+    t = time.time()
     z = np.load(f, allow_pickle=True)
     P = {k: z[k] for k in ['image_id'] + TASKS}
     P['image_id'] = P['image_id'].astype(str)
+    print(f'    loaded {f.split("/input/")[-1]} ({os.path.getsize(f) / 1e6:.0f} MB, {time.time() - t:.1f} s)', flush=True)
     return P
 
 
