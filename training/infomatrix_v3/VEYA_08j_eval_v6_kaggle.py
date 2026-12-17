@@ -28,7 +28,9 @@ rglob = lambda pat: [f for d in NB for depth in ('', '*/', '*/preds/', 'preds/',
                      for f in glob.glob(f'{d}/{depth}{pat}')]
 L = pd.read_csv(rglob('labels_v6.csv')[0], low_memory=False)
 L['src'] = np.where(L.dataset.isin(['smdg', 'chaksu']), L.subset.astype(str), L.dataset.astype(str))
+L['image_id'] = L['image_id'].astype(str)
 L = L.set_index('image_id')
+IDSET = set(L.index)
 SPLITS = ['val', 'test', 'test_ext', 'test_ad', 'test_ext_ad']
 MODELS = ['effv2s', 'convnext', 'vit', 'effv2s_v5', 'effv2s_ad', 'convnext_ad', 'vit_ad']
 TASKS = ['dr', 'glaucoma', 'cataract']
@@ -64,7 +66,7 @@ for m in MODELS:
         d = {'image_id': ids[first]}
         for k in TASKS:
             d[k] = np.concatenate([q[k] for q in parts])[first]
-        keep = np.isin(d['image_id'], L.index)
+        keep = np.array([i in IDSET for i in d['image_id']], dtype=bool)  # np.isin(str vs object) is O(n*m)
         d = {k: v[keep] for k, v in d.items()}
         P[(m, sp)] = d
         np.savez_compressed(f'{OUT}/preds/{m}_{sp}.npz', **d)
