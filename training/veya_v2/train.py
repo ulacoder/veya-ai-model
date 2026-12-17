@@ -61,6 +61,10 @@ MODELS = {
 # (VEYA_ADAPTER_AUG is set per process: 0.5 for effv2s_ad, 0 for effv2s_v5).
 MODELS["effv2s_v5"] = dict(MODELS["effv2s"])
 MODELS["effv2s_ad"] = dict(MODELS["effv2s"])
+# 08i (dataset v6): ConvNeXt and ViT fine-tuned from their 08b weights WITH the adapter simulation
+# (VEYA_INIT_FROM = path of the 08b best.pt; fewer epochs and a lower learning rate than training from ImageNet).
+MODELS["convnext_ad"] = dict(MODELS["convnext"], epochs=9, lr=8e-5)
+MODELS["vit_ad"] = dict(MODELS["vit"], epochs=9, lr=2.5e-5)
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
 STD = np.array([0.229, 0.224, 0.225], np.float32) * 255
@@ -457,6 +461,12 @@ def train_model(key: str, data_dir="/content/veya_data", drive_dir="/content/dri
     print("pos_weight:", pos_weight)
 
     model = build_model(key, pretrained=pretrained and not quick_test).to(device)
+    init = os.environ.get("VEYA_INIT_FROM", "")
+    if init and not (out_dir / "last.pt").exists():
+        ck0 = torch.load(init, map_location="cpu", weights_only=False)
+        sd = ck0.get("ema") or ck0["model"]
+        missing, unexpected = model.load_state_dict({k: v.float() for k, v in sd.items()}, strict=False)
+        print(f"init from {init}: missing {len(missing)}, unexpected {len(unexpected)}", flush=True)
     if cfg.get("channels_last") and device == "cuda":
         model = model.to(memory_format=torch.channels_last)
     if cfg.get("grad_ckpt") and hasattr(model.backbone, "set_grad_checkpointing"):
