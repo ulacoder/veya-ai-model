@@ -20,7 +20,10 @@ T0 = time.time()
 OUT = '/kaggle/working/r08j'
 os.makedirs(f'{OUT}/preds', exist_ok=True)
 log = lambda *a: print(f'[{(time.time()-T0)/60:4.0f} min]', *a, flush=True)
-L = pd.read_csv(glob.glob('/kaggle/input/**/labels_v6.csv', recursive=True)[0], low_memory=False)
+NB = [d for d in glob.glob('/kaggle/input/notebooks/*/*') + glob.glob('/kaggle/input/veya-*') if os.path.isdir(d)]
+log('notebook inputs:', [os.path.basename(d) for d in NB])
+rglob = lambda pat: [f for d in NB for f in glob.glob(f'{d}/**/{pat}', recursive=True)]
+L = pd.read_csv(rglob('labels_v6.csv')[0], low_memory=False)
 L['src'] = np.where(L.dataset.isin(['smdg', 'chaksu']), L.subset.astype(str), L.dataset.astype(str))
 L = L.set_index('image_id')
 SPLITS = ['val', 'test', 'test_ext', 'test_ad', 'test_ext_ad']
@@ -29,7 +32,7 @@ TASKS = ['dr', 'glaucoma', 'cataract']
 
 # ---------------------------------------------------------------- merge predictions (old rows + new v6 rows)
 files = {}
-for f in glob.glob('/kaggle/input/**/*.npz', recursive=True):
+for f in rglob('*.npz'):
     b = os.path.basename(f)[:-4]
     if b.startswith('ensemble_'):
         continue
@@ -37,8 +40,9 @@ for f in glob.glob('/kaggle/input/**/*.npz', recursive=True):
 
 
 def load_one(f):
-    P = dict(np.load(f, allow_pickle=True))
-    P['image_id'] = np.array([str(i) for i in P['image_id']])
+    z = np.load(f, allow_pickle=True)
+    P = {k: z[k] for k in ['image_id'] + TASKS}
+    P['image_id'] = P['image_id'].astype(str)
     return P
 
 
