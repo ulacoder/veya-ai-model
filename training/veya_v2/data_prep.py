@@ -57,7 +57,8 @@ EXTERNAL_SMDG_PREFIXES = ("PAPILA", "RIM-ONE", "RIMONE")
 # при слиянии дубликатов: чьи метки главнее
 DATASET_PRIORITY = ["idrid", "odir", "ddr", "aptos", "eyepacs", "smdg", "airogs",
                     "deepdrid", "justraigs", "eyedis", "cataract_jr",
-                    "messidor2", "drtid", "lag", "acrima", "edid"]
+                    "messidor2", "drtid", "lag", "acrima", "edid",
+                    "hygd", "chaksu", "rfmid", "brg"]
 
 
 # ----------------------------------------------------------------------------- utils
@@ -480,6 +481,142 @@ SOURCES_V5 = {
 V5_EXTRA_INPUTS = ["google-brain/messidor2-dr-grades"]
 
 
+# ----------------------------------------------------------------------------- v6 sources (17.12.2026)
+# Chákṣu (India, IISc + Manipal, CC BY 4.0): glaucoma decisions of 5 experts, 3 cameras. Remidio = Fundus on Phone,
+# a smartphone-based camera. Train part -> our train/val; Test part -> external test (never trained on).
+# HYGD (Israel, Hillel Yaffe, ODC-By): gold-standard GON+/GON- glaucoma labels, Topcon Triton.
+# RFMiD (India, CC BY 4.0): 3 cameras, multi-label; we take DR (0/1); healthy eyes (Disease_Risk 0) get 0 for all.
+# BrG Brazil Glaucoma (CC BY-NC 4.0): smartphone + Welch Allyn PanOptic. External test ONLY (not for training).
+def _chaksu_votes(root):
+    """{image stem: [0/1 votes]} from every decision csv under 6.0_Glaucoma_Decision (files there are messy:
+    some 'majority' files list another part's images, typo 'SUSUPECT'). Votes are keyed by expert, so the same
+    expert's decision read from two files is counted once."""
+    votes = defaultdict(dict)
+    fallback = {}
+    for f in find_files(root, r"\.csv$"):
+        if "glaucoma_decision" not in str(f).lower():
+            continue
+        try:
+            d = pd.read_csv(f)
+        except Exception:
+            continue
+        if d.shape[1] < 2:
+            continue
+        stems = d.iloc[:, 0].astype(str).str.split(".").str[0].str.strip().str.lower()
+        m = re.search(r"expert\s*(\d)", str(f.parent.name), re.I)
+        for col in d.columns[1:]:
+            vals = d[col].astype(str).str.upper()
+            if not vals.str.contains("NORMAL|GLAUCOMA").mean() > 0.8:
+                continue
+            y = vals.str.contains("GLAUCOMA").astype(int).values
+            me = re.search(r"expert\W*(\d)", str(col), re.I)
+            ex = me.group(1) if me else (m.group(1) if m else None)
+            for st, v in zip(stems, y):
+                if ex is not None:
+                    votes[st][ex] = int(v)
+                else:
+                    fallback[st] = int(v)
+    out = {}
+    for st in set(votes) | set(fallback):
+        v = list(votes.get(st, {}).values())
+        if len(v) >= 3:
+            out[st] = int(sum(v) * 2 > len(v))
+        elif st in fallback:
+            out[st] = fallback[st]
+    return out
+
+
+def _load_chaksu(root, part):
+    lab = _chaksu_votes(root)
+    recs, miss = [], 0
+    for p in list_images(root):
+        s = str(p)
+        if "1.0_original_fundus_images" not in s.lower():
+            continue
+        cam = p.parent.name
+        st = p.stem.lower()
+        if st not in lab:
+            miss += 1
+            continue
+        recs.append(_rec(p, "chaksu", f"{part}/{cam}/{p.stem}", f"{part}/{cam}/{p.stem}", "",
+                         glaucoma=lab[st], subset=f"chaksu_{part}:{cam}"))
+    c = Counter((r["subset"], r["glaucoma"]) for r in recs)
+    print(f"  chaksu {part}: {len(recs)} records, {miss} images without a decision; {dict(sorted(c.items()))}")
+    return recs
+
+
+def load_chaksu_tr(root) -> list[dict]:
+    return _load_chaksu(root, "train")
+
+
+def load_chaksu_te(root) -> list[dict]:
+    return _load_chaksu(root, "test")
+
+
+def load_hygd(root) -> list[dict]:
+    f = find_files(root, r"^Labels\.csv$")
+    assert f, "HYGD Labels.csv not found"
+    d = pd.read_csv(f[0])
+    d.columns = [c.strip() for c in d.columns]
+    by = {p.name.lower(): p for p in list_images(root)}
+    recs, miss = [], 0
+    for _, r in d.iterrows():
+        p = by.get(str(r["Image Name"]).strip().lower())
+        lab = str(r["Label"]).upper()
+        if p is None or "GON" not in lab:
+            miss += 1
+            continue
+        recs.append(_rec(p, "hygd", p.stem, str(r["Patient"]), "", glaucoma=int("+" in lab)))
+    print(f"  hygd: {len(recs)} records ({sum(x['glaucoma'] for x in recs)} GON+), {miss} skipped")
+    return recs
+
+
+def load_rfmid(root) -> list[dict]:
+    recs = []
+    for f in find_files(root, r"^RFMiD_.*Labels\.csv$"):
+        part = "train" if "Training" in f.name else ("val" if "Validation" in f.name else "test")
+        d = pd.read_csv(f)
+        imgs = {p.stem: p for p in list_images(f.parent)}
+        for _, r in d.iterrows():
+            p = imgs.get(str(int(r["ID"])))
+            if p is None:
+                continue
+            healthy = int(r.get("Disease_Risk", 1)) == 0
+            recs.append(_rec(p, "rfmid", f"{part}/{p.stem}", f"{part}/{p.stem}", "",
+                             dr=int(r["DR"]), glaucoma=0 if healthy else -1, cataract=0 if healthy else -1))
+    print(f"  rfmid: {len(recs)} records, DR+ {sum(x['dr'] == 1 for x in recs)}")
+    return recs
+
+
+def load_brg(root) -> list[dict]:
+    recs = []
+    for p in list_images(root):
+        parts = [x.upper() for x in p.parts]
+        if "GLAUCOMA" in parts:
+            g = 1
+        elif "NORMAL" in parts:
+            g = 0
+        else:
+            continue
+        num = re.findall(r"\d+", p.stem)
+        eye = "L" if "LEFT" in p.parent.name.upper() else ("R" if "RIGHT" in p.parent.name.upper() else "")
+        pid = f"{'G' if g else 'N'}{num[-1] if num else p.stem}"
+        recs.append(_rec(p, "brg", f"{pid}_{eye}_{p.stem}", pid, eye, glaucoma=g, subset="brg:smartphone"))
+    print(f"  brg: {len(recs)} records, glaucoma {sum(x['glaucoma'] for x in recs)}")
+    return recs
+
+
+SOURCES_V6 = {
+    "chaksu_tr": "podamalapragna/chaksu-train",
+    "chaksu_te": "podamalapragna/chaksu-test",
+    "hygd": "nilesh2042/hillel-yaffe-glaucoma-dataset-hygd-images",
+    "rfmid": "andrewmvd/retinal-disease-classification",
+    "brg": "clerimar/brasil-glaucoma-brg",
+}
+# rows of these subsets go to test_ext (external, never trained on)
+V6_EXTERNAL_SUBSET_PREFIXES = ("chaksu_test:", "brg:")
+
+
 LOADERS = {
     "eyepacs_aptos": load_eyepacs_aptos,
     "ddr": load_ddr,
@@ -496,6 +633,11 @@ LOADERS = {
     "lag": load_lag,
     "acrima": load_acrima,
     "edid": load_edid,
+    "chaksu_tr": load_chaksu_tr,
+    "chaksu_te": load_chaksu_te,
+    "hygd": load_hygd,
+    "rfmid": load_rfmid,
+    "brg": load_brg,
 }
 
 
@@ -974,7 +1116,7 @@ def thumbs_from_images(paths, data_dir, workers=None):
 
 
 def merge_new_sources(old: pd.DataFrame, old_th: np.ndarray, parts_dir, keys, tag: str,
-                      seed=2026, val_frac=0.12, test_frac=0.10) -> pd.DataFrame:
+                      seed=2026, val_frac=0.12, test_frac=0.10, external_prefixes=()) -> pd.DataFrame:
     """Old rows keep their split and version. New rows that duplicate an old image are dropped (labels only fill
     unknown labels of old train/val rows, never test). New-only rows are split by patient with a string hash."""
     parts = Path(parts_dir) / "parts"
@@ -1032,6 +1174,9 @@ def merge_new_sources(old: pd.DataFrame, old_th: np.ndarray, parts_dir, keys, ta
         h = int(hashlib.md5(f"{seed}-{tag}-{key}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
         return "test" if h < test_frac else ("val" if h < test_frac + val_frac else "train")
     new["split"] = [bucket(p) for p in new["patient"].astype(str)]
+    if external_prefixes:
+        ext = new["subset"].astype(str).str.startswith(tuple(external_prefixes))
+        new.loc[ext, "split"] = "test_ext"
     new["group"] = f"{tag}_" + new["patient"].astype(str)
     new["version"] = tag
     if "version" not in old.columns:
