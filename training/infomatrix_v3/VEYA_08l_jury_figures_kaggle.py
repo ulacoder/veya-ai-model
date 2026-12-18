@@ -3,7 +3,7 @@
 # 08i (convnext_ad, vit_ad, labels_v6, training history), 08j (merged predictions), 08k (calibration results).
 # Output /kaggle/working/figures: PNGs (dark style for slides) + FIGURES.md (what each figure shows) + model_card.json.
 import os, sys, glob, json, time, tarfile, subprocess, traceback
-subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'timm', 'umap-learn'], check=False)
+subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'timm', 'umap-learn'], check=False, timeout=600)
 if not os.path.exists('/tmp/vr'):
     subprocess.run(['git', 'clone', '--depth', '1', '-b', 'data-v4-08.12',
                     'https://github.com/ulacoder/veya-ai-model.git', '/tmp/vr'], check=True)
@@ -83,11 +83,29 @@ def yp(P, task, src=None):
     return y[m], P[task].values[m]
 
 
-def run(fn):
+import signal
+
+
+class Timeout(Exception):
+    pass
+
+
+def _alarm(*_):
+    raise Timeout()
+
+
+signal.signal(signal.SIGALRM, _alarm)
+
+
+def run(fn, limit=900):
+    # every figure gets a time limit: one stuck step must not cost the whole output (08l v1 hung 9 h on UMAP)
+    signal.alarm(limit)
     try:
         fn()
     except Exception:
         log('FAILED', fn.__name__); traceback.print_exc()
+    finally:
+        signal.alarm(0)
 
 
 # ------------------------------------------------------------------ 1. ROC on external (unseen) sets
@@ -333,7 +351,7 @@ def fig_embedding():
     parts = [L[L.split == 'test'].groupby('src', group_keys=False).apply(lambda g: g.sample(min(len(g), 400), random_state=0)),
              L[(L.split == 'test_ext') & L.src.isin(['chaksu_test:Remidio', 'brg', 'idrid'])].sample(900, random_state=0)]
     d = pd.concat(parts).drop_duplicates('image_id').reset_index(drop=True)
-    r = T.predict(m, d, DATA, size, bs=32, tta=False, device=DEV, return_emb=True)
+    r = T.predict(m, d, DATA, size, bs=32, tta=False, device=DEV, return_emb=True, workers=0)  # workers>0 hung in-notebook
     np.savez_compressed(f'{OUT}/emb_effv2s_ad.npz', image_id=d.image_id.values, emb=r['emb'])
     from sklearn.decomposition import PCA
     import umap
@@ -423,7 +441,8 @@ def model_card():
 for fn in [fig_roc_external, fig_adapter_bars, fig_calibration, fig_confusion, fig_dataset, fig_training]:
     run(fn)
 run(load_models)
-for fn in [model_card, fig_gradcam_external, fig_gradcam_adapter, fig_adapter_sim, fig_feature_maps, fig_embedding]:
+for fn in [model_card, fig_gradcam_external, fig_gradcam_adapter, fig_adapter_sim, fig_feature_maps]:
     run(fn)
 open(f'{OUT}/FIGURES.md', 'w').write('# Veya AI v6: рисунки для жюри (08l)\n\n' + '\n'.join(NOTES))
+run(fig_embedding, 1500)
 log('DONE 08l', sorted(os.listdir(OUT)))
