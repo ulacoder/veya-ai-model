@@ -71,6 +71,11 @@ def test_threshold_and_doubt_zone(disease):
         assert main.disease_status((lo + hi) / 2, thr, (lo, hi)) == "uncertain"
 
 
+def test_likely_cataract_is_never_reported_as_healthy():
+    zone = CONFIG["doubt_zones"]["cataract"]
+    assert main.disease_status(0.74, CONFIG["thresholds"]["cataract"], zone) == "uncertain"
+
+
 def test_crop_removes_black_borders():
     wide = Image.new("RGB", (1600, 900))
     wide.paste(eye(), (350, 0))
