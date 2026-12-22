@@ -18,10 +18,8 @@ if not exist ".venv\Scripts\python.exe" (
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :fail
 )
 
-if not exist "model_bundle\ensemble\vit.weights" (
-  echo [2/3] Joining ViT weights from parts...
-  copy /b "model_bundle\ensemble\vit.weights.part-0"+"model_bundle\ensemble\vit.weights.part-1"+"model_bundle\ensemble\vit.weights.part-2"+"model_bundle\ensemble\vit.weights.part-3" "model_bundle\ensemble\vit.weights" >nul || goto :fail
-)
+echo [2/3] Joining model weights from parts (only if they changed)...
+".venv\Scripts\python.exe" tools\join_weights.py model_bundle\ensemble || goto :fail
 
 echo [3/3] Starting Veya AI on http://127.0.0.1:8000  (close this window to stop)
 echo Open tools\local_demo.html in a browser and upload a fundus photo.

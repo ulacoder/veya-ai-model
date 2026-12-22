@@ -14,3 +14,8 @@ The whole model (3 full-image networks + optic-disc model) runs on the laptop's 
 3. You see the verdict for each disease, the opinion of every network, the Grad-CAM heatmap and the recommendation.
 
 Close the black window to stop the AI. Nothing leaves the laptop: the page sends the photo only to `http://127.0.0.1:8000`.
+
+## Fallback for the web platform
+If the cloud server is down, the platform (veya-ai-screening.vercel.app) sends the photo to this local AI by itself.
+Keep the black window running and the platform page already open. The first time Chrome or Edge asks for access to
+devices on the local network: press "Allow". Check this once before a demo, on the same laptop and browser.

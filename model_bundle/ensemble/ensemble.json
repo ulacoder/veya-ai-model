@@ -50,7 +50,7 @@
    0.5543172693722418
   ],
   "cataract": [
-   0.8095514228940124,
+   0.5,
    0.8095514228940124
   ]
  },
@@ -100,7 +100,7 @@
    0.08736967518925778
   ]
  },
- "decision_note": "DR and cataract = mean of the 3 full-image models. Glaucoma = equal mean of 4 votes: the 3 models plus the optic-disc close-up model (disc.py, notebook 06a). Glaucoma threshold and doubt zone re-tuned for the 4-vote mean on the internal validation split only (brain.best_threshold/doubt_zone, notebook 06e); DR and cataract thresholds unchanged. External validation (PAPILA, HYGD, RFMiD) showed the brain meta-model generalises worse than a plain mean; see training/infomatrix_v3/RESULTS_06b.md and RESULTS_06e.md. Remove the 'disc' block and restore mean3_glaucoma_threshold/doubt_zone to go back to 3 models; set decision to 'brain' to use the brain.",
+ "decision_note": "Cataract doubt zone 0.50-0.81 added on 22 Dec 2026 (RESULTS_06h.md): such photos now get 'see a doctor' instead of 'no cataract'. DR and cataract = mean of the 3 full-image models. Glaucoma = equal mean of 4 votes: the 3 models plus the optic-disc close-up model (disc.py, notebook 06a). Glaucoma threshold and doubt zone re-tuned for the 4-vote mean on the internal validation split only (brain.best_threshold/doubt_zone, notebook 06e); DR and cataract thresholds unchanged. External validation (PAPILA, HYGD, RFMiD) showed the brain meta-model generalises worse than a plain mean; see training/infomatrix_v3/RESULTS_06b.md and RESULTS_06e.md. Remove the 'disc' block and restore mean3_glaucoma_threshold/doubt_zone to go back to 3 models; set decision to 'brain' to use the brain.",
  "mean3_glaucoma_threshold": 0.4752082407474518,
  "mean3_glaucoma_doubt_zone": [
   0.25520824074745185,

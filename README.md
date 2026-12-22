@@ -2,11 +2,16 @@
 
 FastAPI service for the VEYA fundus model.
 
-**Current model: VEYA v2** — EfficientNetV2-S, 512×512, multi-task: DR yes/no + DR grade 0–4, glaucoma, cataract.
-Trained on 6 public datasets (EyePACS/APTOS, DDR, ODIR-5K, SMDG, AIROGS) with near-duplicate removal and a patient-level split; IDRiD and PAPILA are held out as an external test.
-The server runs `model_bundle/model.onnx` with ONNX Runtime — no PyTorch at runtime, ~310 MB peak RAM.
+**Current model: `veya-v3-mean-ensemble-disc`.** Three networks look at the whole photo (EfficientNetV2-S, ConvNeXt-Small,
+ViT-B/14 DINOv2). Diabetic retinopathy and cataract = the mean of the three. Glaucoma = the mean of four votes: the same three
+plus an optic-disc model, which is two networks (one finds the disc, one looks at its close-up). A sixth network only advises
+to retake a bad photo. The seventh, the MLP "brain", is kept in the bundle but switched off: on photos from other clinics the
+plain mean was more accurate (`training/infomatrix_v3/RESULTS_06b.md`).
 
-## Honest test metrics (VEYA v2, single model)
+Trained on public datasets with near-duplicate removal and a patient-level split; IDRiD and PAPILA are held out as an external test.
+The server uses ONNX Runtime, no PyTorch and no GPU. Current thresholds and metrics: `model_bundle/ensemble/ensemble.json` and `GET /model`.
+
+## Test metrics of the earlier single model (VEYA v2)
 
 | | AUC | Accuracy | Sensitivity | Specificity | Accuracy on confident answers (share) |
 |---|---|---|---|---|---|
@@ -58,13 +63,12 @@ docker run --rm -p 8000:8000 veya-inference
 - **Render** (free plan): New → Blueprint → this repo. `render.yaml` sets everything up and redeploys on every push to `master`.
 - **Hugging Face Spaces**: manual workflow `Deploy to Hugging Face Space` (needs `HF_TOKEN` secret; Docker Spaces need a PRO plan).
 
-## Ensemble: three models + the brain
+## Ensemble
 
 When `model_bundle/ensemble/` exists the server switches to the full VEYA v2 ensemble by itself
 (`VEYA_ENSEMBLE=0` forces the single model). EfficientNetV2-S, ConvNeXt-Small and ViT-B/14 DINOv2 each give their
-opinion; the MLP "brain" (NumPy port of `training/veya_v2/brain.py`) takes their probabilities and embeddings and
-**always makes the final decision**. `/predict` then also returns `ensemble.models` (each network's opinion) and
-the explanation names the brain's decision; `/health` shows `"ensemble": {..., "decision": "brain"}`.
+opinion. `"decision"` in `ensemble.json` says how they are combined: `"mean"` (current) or `"brain"` (the MLP from
+`training/veya_v2/brain.py`). `/predict` also returns `ensemble.models` (each network's opinion) and `/health` shows the decision rule.
 
 Build the bundle from the training checkpoints (`best.pt` of each model and `brain.pt`, any folder layout):
 
@@ -82,6 +86,14 @@ so peak anonymous RAM stays ~360 MB, the same as the single model, and a request
 `tools/add_explain_outputs.py` adds the last feature maps of both TTA passes to `model.onnx` (`feat`, `feat_flip`) and saves
 the head weights to `model_bundle/explain_head.npz`; `explain.py` computes Grad-CAM from them analytically. Probabilities are
 unchanged (checked to 1e-7). Run the tool again after every ONNX export. Adds ~1 s per request and no noticeable memory.
+
+## Tests
+
+```bash
+pip install -r requirements.txt pytest httpx
+python tools/join_weights.py model_bundle/ensemble
+pytest -q tests
+```
 
 ## After retraining
 
