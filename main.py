@@ -31,6 +31,9 @@ ENSEMBLE_DIR = BUNDLE_DIR / "ensemble"
 DISCLAIMER = ("Скрининговая оценка ИИ, не диагноз. Окончательное заключение даёт врач-офтальмолог. / "
               "AI screening aid, not a diagnosis.")
 
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # a phone photo is 3–12 MB; more could exhaust the 512 MB server
+MAX_PIXELS = 60_000_000               # a small file can unpack into a huge image, so pixels are limited too
+
 app = FastAPI(title="VEYA Fundus Inference API", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
@@ -298,11 +301,21 @@ async def predict(
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or other image file")
 
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="The image is larger than 25 MB")
+    try:
+        image = Image.open(BytesIO(data))  # reads the header only
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="The file is not a readable image") from exc
+    if image.width * image.height > MAX_PIXELS:
+        raise HTTPException(status_code=413, detail="The image has too many pixels")
+
     try:
         start_time = time.time()
         runtime, config = get_runtime()
-        image = ImageOps.exif_transpose(Image.open(BytesIO(await file.read())))
-        print(f"[INFERENCE] Image loaded: {image.size}, file: {file.filename}")
+        image = ImageOps.exif_transpose(image)
+        print(f"[INFERENCE] Image loaded: {image.size}")  # no file name in the log: it may hold a patient's name
 
         members = None
         if isinstance(runtime, ens.Ensemble):
