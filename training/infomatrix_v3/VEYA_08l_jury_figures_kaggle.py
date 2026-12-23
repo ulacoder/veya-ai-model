@@ -25,7 +25,7 @@ BG, FG, GRID = V.BG, V.FG, '#5F5E5A'
 C_OLD, C_NEW = '#8A8F98', '#5DCAA5'
 plt.rcParams.update({'font.family': 'DejaVu Sans', 'axes.facecolor': BG, 'figure.facecolor': BG,
                      'text.color': FG, 'axes.labelcolor': FG, 'xtick.color': FG, 'ytick.color': FG,
-                     'axes.edgecolor': GRID})
+                     'axes.edgecolor': GRID, 'figure.constrained_layout.use': True})
 NOTES = []
 
 
@@ -122,13 +122,14 @@ def fig_roc_external():
             fpr, tpr, _ = roc_curve(y, p)
             ax.plot(fpr, tpr, lw=2.5, c=col, label=f'{NAME[key]}: AUC {roc_auc_score(y, p):.3f}')
         ax.plot([0, 1], [0, 1], ls='--', c=GRID, lw=1)
-        ax.set_title(f'{TASK_RU[task]}\n{SRC_RU[src]}, n={len(y)} ({y.sum()} больных)', fontsize=12)
+        ax.set_title(f'{TASK_RU[task]}\n{SRC_RU[src]}\n{len(y)} снимков, {y.sum()} больных', fontsize=11)
         ax.set_xlabel('Ложные тревоги (1 − специфичность)'); ax.set_ylabel('Найдено больных (чувствительность)')
         ax.legend(frameon=False, labelcolor=FG, loc='lower right', fontsize=9)
     fig.suptitle('ROC-кривые на внешних базах, которых ИИ не видел при обучении', fontsize=16)
     save(fig, '01_roc_external.png')
     note('01_roc_external.png', 'ROC-кривые ансамбля до и после обучения под адаптер на 4 внешних базах (ИИ их не видел). '
-         'Чем ближе кривая к левому верхнему углу, тем лучше; AUC 1.0 — идеально, 0.5 — угадывание.')
+         'Чем ближе кривая к левому верхнему углу, тем лучше; AUC 1.0 — идеально, 0.5 — угадывание. '
+         'На Remidio стало лучше, на IDRiD и BrG почти без изменений, на PAPILA чуть хуже.')
 
 
 # ------------------------------------------------------------------ 2. adapter robustness bars
@@ -150,14 +151,15 @@ def fig_adapter_bars():
             for r, val in zip(b, v):
                 ax.text(r.get_x() + r.get_width() / 2, val + 0.004, f'{val:.3f}', ha='center', fontsize=11, color=FG)
         ax.set_xticks(x, ['обычные снимки', 'снимки «как с адаптера»'])
-        ax.set_ylim(0.6, 1.02); ax.set_ylabel('AUC'); ax.set_title(TASK_RU[task], fontsize=13)
-        ax.legend(frameon=False, labelcolor=FG, fontsize=9, loc='lower left')
+        ax.set_ylim(0.6, 1.02); ax.set_ylabel('AUC (ось начинается с 0.6)'); ax.set_title(TASK_RU[task], fontsize=13)
+    fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, labelcolor=FG, fontsize=11, loc='outside lower center', ncols=2)
     fig.suptitle('Устойчивость к смартфонному адаптеру: внутренний тест, те же снимки через имитацию адаптера',
                  fontsize=15)
     save(fig, '02_adapter_robustness.png')
     note('02_adapter_robustness.png', 'AUC на одних и тех же снимках: как есть и после имитации адаптера '
          '(меньше поле зрения, виньетка, блик фонарика, баланс белого, размытие, шум, JPEG). '
-         'Обучение с имитацией почти убирает провал.')
+         'Обучение с имитацией уменьшает провал: у глаукомы и катаракты почти полностью, у ДР частично. '
+         'Это имитация, а не снимки с настоящей насадки; ось начинается с 0.6.')
 
 
 # ------------------------------------------------------------------ 3. calibration with N labelled photos (08k)
@@ -174,11 +176,12 @@ def fig_calibration():
         ax.plot(ns, se, 'o-', c='#EF9F27', lw=2.5, label='найдено больных')
         ax.plot(ns, sp, 'o-', c='#5DCAA5', lw=2.5, label='верно названы здоровыми')
         for n, a, b in zip(ns, se, sp):
-            ax.text(n, a + 0.03, f'{a:.2f}', ha='center', color='#EF9F27', fontsize=10)
-            ax.text(n, b - 0.07, f'{b:.2f}', ha='center', color='#5DCAA5', fontsize=10)
+            up = a >= b  # the higher curve is labelled above, the lower one below
+            ax.text(n, a + (0.03 if up else -0.07), f'{a:.2f}', ha='center', color='#EF9F27', fontsize=10)
+            ax.text(n, b + (-0.07 if up else 0.03), f'{b:.2f}', ha='center', color='#5DCAA5', fontsize=10)
         ax.set_ylim(-0.05, 1.1); ax.set_xticks(ns)
-        ax.set_xlabel('снимков с диагнозом врача для настройки (0 = без настройки)')
-        ax.set_title(f'{TASK_RU[task]}: {SRC_RU.get(src, src)}', fontsize=11)
+        ax.set_xlabel('снимков с диагнозом врача\n(0 = без настройки)')
+        ax.set_title(f'{TASK_RU[task]}\n{SRC_RU.get(src, src)}', fontsize=11)
         ax.legend(frameon=False, labelcolor=FG, fontsize=9, loc='lower right')
     fig.suptitle('Настройка порога под новую камеру: модель не переобучается, меняется только граница', fontsize=15)
     save(fig, '03_device_calibration.png')
@@ -254,11 +257,11 @@ def fig_gradcam_external():
             b.set_title(f'ИИ: {TASK_RU[task].lower()} {100 * p:.0f}%', fontsize=10,
                         color='#EF9F27' if p >= 0.5 else '#5DCAA5')
             a.axis('off'); b.axis('off')
-    fig.suptitle('Куда смотрит ИИ на внешних снимках (Grad-CAM, консилиум 3 нейросетей v6)', fontsize=15, y=1.0)
+    fig.suptitle('Куда смотрит ИИ на внешних снимках (Grad-CAM, консилиум 3 нейросетей v6)', fontsize=15)
     save(fig, '05_gradcam_external.png')
     note('05_gradcam_external.png', 'Тепловые карты Grad-CAM: светлые участки — то, на чём нейросети основывают ответ. '
          'При глаукоме внимание на диске зрительного нерва, при ДР — на кровоизлияниях и экссудатах. '
-         'Снимки из внешних баз, включая смартфонные.')
+         'Снимки внешних баз выбраны случайно, без отбора удачных, поэтому есть и ошибки ИИ.')
 
 
 # ------------------------------------------------------------------ 6. same photo: original vs adapter simulation
@@ -277,10 +280,10 @@ def fig_gradcam_adapter():
             axes[i, 2 * j + 1].set_title(f'{TASK_RU[h]}: {100 * p:.0f}%', fontsize=10, color='#EF9F27')
         for a in axes[i]:
             a.axis('off')
-    fig.suptitle('Внимание ИИ не «ломается» на снимке, похожем на снимок с адаптера', fontsize=15, y=1.0)
+    fig.suptitle('Один и тот же снимок: обычный и через имитацию адаптера', fontsize=15)
     save(fig, '06_gradcam_adapter_vs_original.png')
     note('06_gradcam_adapter_vs_original.png', 'Один и тот же снимок как есть и после имитации адаптера: '
-         'вероятность болезни и область внимания почти не меняются.')
+         'область внимания остаётся похожей. Вероятность может просесть, поэтому порог настраивают под насадку.')
 
 
 # ------------------------------------------------------------------ 7. adapter simulation examples
@@ -328,7 +331,7 @@ def fig_feature_maps():
         for ax in axes[r]:
             ax.axis('off')
     fig.suptitle('«Нейроны» EfficientNetV2-S: на что реагируют каналы на разной глубине сети '
-                 '(вверху — края и сосуды, ниже — крупные структуры)', fontsize=13, y=1.0)
+                 '(вверху — края и сосуды, ниже — крупные структуры)', fontsize=13)
     save(fig, '08_feature_maps_neurons.png')
     w = bb.conv_stem.weight.detach().float().cpu()
     n = w.shape[0]; cols = 12; rows = int(np.ceil(n / cols))
@@ -341,7 +344,8 @@ def fig_feature_maps():
     fig.suptitle(f'Первый слой EfficientNetV2-S: {n} обученных фильтров 3×3 (детекторы цвета и краёв)', fontsize=12)
     save(fig, '09_first_layer_filters.png')
     note('08_feature_maps_neurons.png', 'Карты активации: по 6 самых активных каналов на каждой стадии EfficientNetV2-S '
-         'для одного снимка с ДР. Ранние слои выделяют сосуды и края, глубокие — диск, макулу и очаги.')
+         'для одного снимка с ДР. Ранние слои реагируют на края и сосуды, глубокие дают грубые карты крупных областей; '
+         'отдельный канал не обязан совпадать с понятным врачу признаком.')
     note('09_first_layer_filters.png', 'Веса первого свёрточного слоя после обучения: маленькие фильтры цвета и краёв.')
 
 
@@ -382,7 +386,8 @@ def fig_embedding():
                  '(похожие для нейросети снимки рядом)', fontsize=14)
     save(fig, '10_embedding_umap.png')
     note('10_embedding_umap.png', 'Каждая точка — снимок, положение — 1280-мерный вектор признаков сети, сжатый до 2D. '
-         'Слева видно, что болезни образуют свои области; справа — как перемешаны базы и камеры, включая смартфонные.')
+         'Слева видно, что болезни образуют свои области; справа — базы и камеры. '
+         'Некоторые камеры (например, BrG) лежат отдельным островом: сеть замечает и камеру, поэтому нужна внешняя проверка.')
 
 
 # ------------------------------------------------------------------ 11. dataset composition
