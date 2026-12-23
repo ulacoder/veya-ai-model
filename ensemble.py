@@ -105,15 +105,12 @@ class Ensemble:
             self.quality = quality_mod.QualityGate(self.dir, qc.get("file", "quality_gate.onnx"), int(qc.get("size", 384)),
                                                    float(qc.get("hint_threshold", 0.0383)))
 
-    def views(self, image: Image.Image) -> tuple[np.ndarray, Image.Image]:
-        """Both 512 px views the networks need. After this the full-size photo (36 MB at 12 MP) can be freed."""
-        return self.crop(image, int(self.config.get("cache_size", 512))), disc_mod.fundus_square(image)
-
-    def predict(self, base: np.ndarray, square: Image.Image) -> tuple[dict, np.ndarray, dict]:
+    def predict(self, image: Image.Image) -> tuple[dict, np.ndarray, dict]:
         """→ (outputs in the single-model layout + feat maps of the CAM model, CAM model input RGB, per-model opinions)."""
         opinions, cam_out, cam_rgb = {}, None, None
         # Same pipeline as training: crop once to the 512 px cache size, then shrink to each model's input
         base_size = int(self.config.get("cache_size", 512))
+        base = self.crop(image, base_size)
         for key, size, sess, names in self.members:
             if size == base_size:
                 rgb = base
@@ -136,7 +133,7 @@ class Ensemble:
             grade, bins = self.brain(opinions)
         disc_out = None
         if self.disc is not None:
-            disc_out = self.disc.predict(square)
+            disc_out = self.disc.predict(image)
             if self.config.get("decision", "brain") == "mean":
                 # glaucoma = equal mean of 4 votes (3 full-image models + disc close-up); fixed before external testing (06d)
                 g = [o["probs"]["glaucoma"] for o in opinions.values()] + [disc_out["glaucoma"]]
