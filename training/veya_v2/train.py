@@ -66,6 +66,11 @@ MODELS["effv2s_ad"] = dict(MODELS["effv2s"])
 MODELS["convnext_ad"] = dict(MODELS["convnext"], epochs=9, lr=8e-5)
 MODELS["vit_ad"] = dict(MODELS["vit"], epochs=9, lr=2.5e-5)
 
+# 08r: all three fine-tuned once more with the REAL lens reflections of the Veya adapter (VEYA_REFLECT_AUG).
+MODELS["convnext_rf"] = dict(MODELS["convnext"], epochs=6, lr=5e-5)
+MODELS["vit_rf"] = dict(MODELS["vit"], epochs=6, lr=1.5e-5)
+MODELS["effv2s_rf"] = dict(MODELS["effv2s"], epochs=5, lr=1e-4)
+
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
 STD = np.array([0.229, 0.224, 0.225], np.float32) * 255
 
@@ -157,12 +162,52 @@ def adapter_sim(img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     return img
 
 
+# Probability of the real reflections of the adapter prototype (0 = off, so earlier runs are unchanged).
+REFLECT_AUG = float(os.environ.get("VEYA_REFLECT_AUG", "0"))
+_EMPTY: dict = {}
+
+
+def reflect_sim(img: np.ndarray, rng: np.random.Generator, which="a", gain=(0.4, 2.2), deglare: bool | None = None):
+    """Light adds up: retina + reflections of the lens, taken from a video of an EMPTY adapter. Pattern "a" is for training,
+    "b" (another video of the same prototype) only for tests. Half of the time the reflections are then subtracted the way
+    adapter_frame.deglare does it in the product, so the network also learns the traces that subtraction leaves."""
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import adapter_frame as AF
+    s = img.shape[0]
+    if (which, s) not in _EMPTY:
+        e = cv2.imread(str(root / "training" / "assets" / f"adapter_empty_{which}.png"))
+        assert e is not None, "adapter_empty png is missing"
+        _EMPTY[(which, s)] = cv2.resize(cv2.cvtColor(e, cv2.COLOR_BGR2RGB), (s, s), interpolation=cv2.INTER_AREA)
+    lin = lambda a: (np.clip(a, 0, 255).astype(np.float32) / 255) ** AF.GAMMA
+    k = s / 512
+    M = cv2.getRotationMatrix2D((s / 2, s / 2), float(rng.uniform(-4, 4)), float(rng.uniform(0.97, 1.03)))
+    M[:, 2] += rng.uniform(-10, 10, 2) * k
+    e = cv2.warpAffine(_EMPTY[(which, s)], M, (s, s), borderMode=cv2.BORDER_REPLICATE)
+    yy, xx = np.mgrid[0:s, 0:s].astype(np.float32)
+    lens = np.clip((s / 2 - np.hypot(xx - s / 2 + .5, yy - s / 2 + .5)) / 3, 0, 1)[..., None]
+    x = lin(img) * rng.uniform(0.4, 0.8) + lin(e) * rng.uniform(*gain)
+    x = np.clip(x, 0, 1) ** (1 / AF.GAMMA) * 255 * lens + rng.normal(0, rng.uniform(1, 4), img.shape)
+    ok, buf = cv2.imencode(".jpg", np.clip(x, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(60, 95))])
+    x = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+    if deglare if deglare is not None else rng.random() < 0.5:
+        if ("a", s) not in _EMPTY:
+            e = cv2.imread(str(root / "training" / "assets" / "adapter_empty_a.png"))
+            _EMPTY[("a", s)] = cv2.resize(cv2.cvtColor(e, cv2.COLOR_BGR2RGB), (s, s), interpolation=cv2.INTER_AREA)
+        x = AF.deglare(x, _EMPTY[("a", s)])[0]
+    return x.astype(np.float32)
+
+
 class FundusDS(Dataset):
-    def __init__(self, df: pd.DataFrame, root: str, size: int, train: bool, sim_seed: int | None = None):
+    def __init__(self, df: pd.DataFrame, root: str, size: int, train: bool, sim_seed: int | None = None,
+                 refl=None):
         self.paths = [os.path.join(root, p) for p in df["path"].values]
         self.y = df[HEADS].values.astype(np.int64)
         self.size = size
         self.train = train
+        self.refl = refl          # None, or (pattern, gain range, subtract?) with sim_seed: reflections test
         self.sim_seed = sim_seed  # evaluation through a fixed, reproducible adapter simulation
 
     def __len__(self):
@@ -175,9 +220,13 @@ class FundusDS(Dataset):
             img = augment(img, rng)
             if ADAPTER_AUG > 0 and rng.random() < ADAPTER_AUG:
                 img = adapter_sim(img, rng)
+            if REFLECT_AUG > 0 and rng.random() < REFLECT_AUG:
+                img = reflect_sim(img, rng)
         else:
             img = img.astype(np.float32)
-            if self.sim_seed is not None:
+            if self.refl is not None and not (len(self.refl) > 3 and i % 2 == 0):   # 4th item: only every second photo
+                img = reflect_sim(img, np.random.default_rng(self.sim_seed * 1_000_003 + i), self.refl[0], self.refl[1], self.refl[2])
+            elif self.refl is None and self.sim_seed is not None:
                 img = adapter_sim(img, np.random.default_rng(self.sim_seed * 1_000_003 + i))
         img = ((img - MEAN) / STD).astype(np.float32)
         x = torch.from_numpy(np.ascontiguousarray(img.transpose(2, 0, 1)))
@@ -409,9 +458,9 @@ class EMA:
 
 # ============================================================================ train / eval
 @torch.no_grad()
-def predict(model, df, root, size, bs=32, tta=True, device="cuda", return_emb=False, workers=2, sim_seed=None):
+def predict(model, df, root, size, bs=32, tta=True, device="cuda", return_emb=False, workers=2, sim_seed=None, refl=None):
     model.eval()
-    dl = DataLoader(FundusDS(df, root, size, train=False, sim_seed=sim_seed), batch_size=bs, shuffle=False,
+    dl = DataLoader(FundusDS(df, root, size, train=False, sim_seed=sim_seed, refl=refl), batch_size=bs, shuffle=False,
                     num_workers=workers, pin_memory=True)
     outs = {k: [] for k in HEADS}
     embs = []
@@ -552,7 +601,8 @@ def train_model(key: str, data_dir="/content/veya_data", drive_dir="/content/dri
         # ---- конец эпохи: валидация EMA-весов
         live = {k: v.detach().clone() for k, v in model.state_dict().items()}
         ema.copy_to(model)
-        logits = predict(model, va, data_dir, cfg["size"], bs=cfg["bs"] * 2, tta=False, device=device, workers=workers)
+        logits = predict(model, va, data_dir, cfg["size"], bs=cfg["bs"] * 2, tta=False, device=device, workers=workers,
+                         **(dict(sim_seed=7, refl=("a", (0.4, 2.2), None, "half")) if REFLECT_AUG > 0 else {}))
         met = compute_metrics(logits, va[HEADS].values)
         met["epoch"] = ep + 1
         met["train_loss"] = {k: round(v, 4) for k, v in run.items()}
