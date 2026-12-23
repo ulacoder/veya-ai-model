@@ -14,7 +14,7 @@ import numpy as np
 import onnxruntime as ort
 from PIL import Image
 
-from disc import _to_input
+from disc import fundus_square, _to_input
 
 MESSAGES = {
     "ru": "Снимок может быть размыт, затемнён или с бликом. Если есть возможность, переснимите — так ответ ИИ будет надёжнее.",
@@ -37,14 +37,13 @@ class QualityGate:
     def available(directory: Path, file: str = "quality_gate.onnx") -> bool:
         return (Path(directory) / file).is_file()
 
-    def score(self, square: Image.Image) -> float:
-        im = square.resize((self.size, self.size), Image.BILINEAR)
+    def score(self, image: Image.Image) -> float:
+        im = fundus_square(image.convert("RGB")).resize((self.size, self.size), Image.BILINEAR)
         logit = float(self.sess.run(None, {self.name: _to_input(im)})[0].reshape(-1)[0])
         return float(1.0 / (1.0 + np.exp(-logit)))
 
-    def hint(self, square: Image.Image, lang: str = "ru") -> dict:
-        """square: the 512 px view made by disc.fundus_square."""
-        s = self.score(square)
+    def hint(self, image: Image.Image, lang: str = "ru") -> dict:
+        s = self.score(image)
         retake = s < self.thr
         out = {"score": round(s, 4), "threshold": self.thr, "retake_suggested": bool(retake)}
         if retake:
