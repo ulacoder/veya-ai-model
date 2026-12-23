@@ -1,5 +1,7 @@
 # VEYA Fundus Inference API
 
+![Tests](https://github.com/ulacoder/veya-ai-model/actions/workflows/test.yml/badge.svg?branch=master)
+
 FastAPI service for the VEYA fundus model.
 
 **Current model: `veya-v3-mean-ensemble-disc`.** Three networks look at the whole photo (EfficientNetV2-S, ConvNeXt-Small,
@@ -11,20 +13,27 @@ plain mean was more accurate (`training/infomatrix_v3/RESULTS_06b.md`).
 Trained on public datasets with near-duplicate removal and a patient-level split; IDRiD and PAPILA are held out as an external test.
 The server uses ONNX Runtime, no PyTorch and no GPU. Current thresholds and metrics: `model_bundle/ensemble/ensemble.json` and `GET /model`.
 
-## Test metrics of the earlier single model (VEYA v2)
+No LLM is involved: these are image networks, and the advice text comes from written rules in `explain.py`.
 
-| | AUC | Accuracy | Sensitivity | Specificity | Accuracy on confident answers (share) |
-|---|---|---|---|---|---|
-| DR, internal test (n=11 183) | 0.939 | 89.7% | 84.6% | 91.9% | 94.5% (75%) |
-| Glaucoma, internal test (n=2 036) | 0.972 | 91.1% | 91.8% | 90.9% | 96.2% (88%) |
-| Cataract, internal test (n=730) | 0.964 | 98.9% | 85.3% | 99.6% | 98.9% (100%) |
-| DR, external IDRiD (n=510) | 0.973 | 85.3% | 98.8% | 57.7% | 88.8% (89%) |
-| Glaucoma, external PAPILA (n=420) | 0.820 | 32.4% | 95.4% | 15.9% | 54.7% (25%) |
+## Test metrics of the current model
 
-DR grade 0–4 (internal): accuracy 84.2%, quadratic kappa 0.847. Glaucoma does not yet transfer well to PAPILA
-(over-calls glaucoma on that camera) — treat glaucoma output as "refer for check", not a diagnosis.
-Thresholds and the "doubt zone" (answers inside it are returned as `uncertain` → refer to a doctor) are in
-`model_bundle/model_config.json` and served at `GET /model`.
+| Test set | Disease | AUC |
+|---|---|---|
+| Internal test (patients not seen in training) | Diabetic retinopathy | 0.938 |
+| | Glaucoma (4 votes, n = 1594) | 0.969 |
+| | Cataract | 0.966 |
+| IDRiD, other clinic | Diabetic retinopathy | 0.967 |
+| RFMiD, other clinic | Diabetic retinopathy | 0.980 |
+| PAPILA, other clinic and camera | Glaucoma | 0.843 |
+| HYGD, other clinic and camera | Glaucoma | 0.809 |
+
+On the internal test glaucoma is found in 89 of 100 sick eyes, and 90 of 100 healthy eyes are let go correctly.
+
+Known weak points:
+- Glaucoma is less accurate on unfamiliar cameras, so the threshold has to be calibrated for each camera.
+- At the 0.81 threshold cataract is missed too often on a new camera. Scores from 0.50 to 0.81 are therefore reported as
+  "check needed" (`training/infomatrix_v3/RESULTS_06h.md`).
+- Accuracy on photos taken through the VEYA phone adapter has not been measured yet.
 
 ## Endpoints
 
@@ -32,7 +41,9 @@ Thresholds and the "doubt zone" (answers inside it are returned as `uncertain` �
 - `POST /predict?lang=ru|en|kk&explain=true&heatmap=true` — multipart field `file` with a JPG/PNG fundus image. Response:
   - `result` — same keys as v1 (`dr_grade`, `glaucoma`, `cataract`) plus `dr`;
   - `screening` — per disease `probability`, `threshold`, `status` (`positive` / `negative` / `uncertain`) with Russian labels,
-    `dr_stage`, and `overall.status` (`healthy` / `disease_suspected` / `refer`) with a Russian message;
+    `dr_stage`, and `overall.status` (`healthy` / `disease_suspected` / `refer` / `ungradable`) with a Russian message;
+  - `gradable` — `false` when the quality net rejects the photo and no optic disc is found: there is no result, the photo must be retaken;
+  - `quality_hint` — `retake_suggested` for a readable but weak photo;
   - `explanation` — why the AI answered so: `summary`, per-disease `findings` (`title`, `evidence` sentences,
     `attention` share per retinal region — optic disc / macula / vascular arcades / periphery, `hotspots` with sector and
     distance from the macula in disc diameters), `image_quality`, `macula_involved`, and `heatmaps` (Grad-CAM overlays,
@@ -61,7 +72,6 @@ docker run --rm -p 8000:8000 veya-inference
 ## Deploy
 
 - **Render** (free plan): New → Blueprint → this repo. `render.yaml` sets everything up and redeploys on every push to `master`.
-- **Hugging Face Spaces**: manual workflow `Deploy to Hugging Face Space` (needs `HF_TOKEN` secret; Docker Spaces need a PRO plan).
 
 ## Ensemble
 
@@ -77,9 +87,11 @@ pip install -r tools/requirements-ensemble.txt
 python tools/export_ensemble.py --src path/to/unzipped_checkpoints
 ```
 
-If no EfficientNetV2-S `best.pt` is found, the deployed `model_bundle/model.onnx` is reused. ConvNeXt and ViT are
-int8-quantized (drift ≤ 0.0002 in probability); weights live in `*.weights` files that ONNX Runtime memory-maps,
-so peak anonymous RAM stays ~360 MB, the same as the single model, and a request takes ~3 s on one CPU core.
+If no EfficientNetV2-S `best.pt` is found, the deployed `model_bundle/model.onnx` is reused. ConvNeXt is int8-quantized,
+ViT is kept in fp32. Weights live in `*.weights` files that ONNX Runtime memory-maps.
+
+One photo is analysed at a time and at most four wait; the next one gets `503` with `Retry-After`. Phone photos above
+20 MP are opened at 1/2, 1/4 or 1/8 size, because the networks look at 512 px and the server has 512 MB of memory.
 
 ## Explanations (Grad-CAM without PyTorch)
 
@@ -99,7 +111,6 @@ pytest -q tests
 
 VEYA v2 models are trained and exported in Google Colab (notebooks `VEYA_02_train_models` and `VEYA_05_export_onnx`).
 The export writes `model.onnx` (normalisation + flip-TTA + softmax/sigmoid inside the graph) and `model_config.json`
-to `MyDrive/veya_v2/export/`; copy both into `model_bundle/`. `best_model.pth`, `inference.py` and `tools/export_onnx.py`
-belong to the previous EfficientNet-B4 model; `main.py` still serves that format if its config is restored.
+to `MyDrive/veya_v2/export/`; copy both into `model_bundle/`.
 
 The model is a screening aid, not a diagnosis. Validate performance clinically before use.

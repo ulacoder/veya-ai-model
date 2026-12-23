@@ -31,9 +31,10 @@ def fundus_square(im: Image.Image) -> Image.Image:
     """Crop the dark background, pad to a square, resize to 512 (same as 06b / SMDG standardisation)."""
     a = np.asarray(im.convert("L"), dtype=np.uint8)
     thr = max(10, a.mean() * 0.15)
-    ys, xs = np.nonzero(a > thr)
-    if len(xs) > 100:
-        im = im.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+    bright = a > thr
+    if np.count_nonzero(bright) > 100:
+        xs, ys = np.flatnonzero(bright.any(0)), np.flatnonzero(bright.any(1))  # listing every pixel took 190 MB on 12 MP
+        im = im.crop((int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1))
     w, h = im.size
     s = max(w, h)
     bg = Image.new("RGB", (s, s))
@@ -90,8 +91,8 @@ class DiscModel:
         b = _sigmoid(sess.run(None, {name: x[..., ::-1].copy()})[0])
         return a, b
 
-    def predict(self, image: Image.Image) -> dict:
-        im = fundus_square(image.convert("RGB"))
+    def predict(self, im: Image.Image) -> dict:
+        """im: the 512 px view made by fundus_square."""
         a, b = self._flip_avg(self.seg, self.seg_in, _to_input(im.resize((self.seg_size, self.seg_size), Image.BILINEAR)))
         prob = ((a + b[..., ::-1]) / 2)[0, 0]
         cx, cy, side, ok = disc_box(prob, 512)

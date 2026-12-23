@@ -87,7 +87,51 @@ def test_bad_uploads_are_refused(client, monkeypatch):
     post = lambda data, kind="image/jpeg": client.post("/predict", files={"file": ("a", data, kind)}).status_code
     assert post(b"text", "text/plain") == 415
     assert post(b"not an image") == 422
-    monkeypatch.setattr(main, "MAX_PIXELS", 1000)
+    monkeypatch.setattr(main, "MAX_JPEG_PIXELS", 1000)
     assert post(jpeg(eye(200))) == 413
     monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 100)
     assert post(jpeg(eye(200))) == 413
+
+
+@pytest.mark.parametrize("picture", [Image.new("RGB", (900, 900)), Image.new("RGB", (900, 900), (128, 128, 128)),
+                                     Image.fromarray(np.random.default_rng(0).integers(0, 255, (900, 900, 3), dtype=np.uint8))],
+                         ids=["black", "grey", "noise"])
+def test_unreadable_photo_is_neither_healthy_nor_ill(client, picture):
+    r = client.post("/predict?lang=ru", files={"file": ("a.jpg", jpeg(picture), "image/jpeg")}).json()
+    assert r["gradable"] is False
+    assert r["screening"]["overall"]["status"] == "ungradable"
+    assert {r["screening"][k]["status"] for k in ("dr", "glaucoma", "cataract")} == {"uncertain"}
+    assert "explanation" not in r and "офтальмолог" in " ".join(r["recommendations"]["general"])
+
+
+def test_normal_photo_is_gradable(answer):
+    assert answer["gradable"] is True
+
+
+def test_48_megapixel_phone_photo_is_opened_smaller():
+    big = eye(900).resize((8000, 6000))
+    im = main.open_photo(jpeg(big))
+    assert im.width * im.height <= main.MAX_PIXELS and im.width / im.height == pytest.approx(8 / 6, abs=0.01)
+
+
+@pytest.mark.parametrize("dr,stage,glaucoma,days", [
+    ("positive", 2, "positive", 14), ("positive", 1, "uncertain", 30), ("positive", 4, "positive", 3),
+    ("uncertain", 0, "negative", 30), ("negative", 0, "negative", None)])
+def test_headline_is_the_earliest_deadline(dr, stage, glaucoma, days):
+    s = {"dr": {"status": dr}, "glaucoma": {"status": glaucoma}, "cataract": {"status": "negative"}}
+    r = main.explain.recommendations(s, stage, False, {"issues": []}, "ru")
+    if days is None:
+        assert r["urgency"] == "routine"
+    else:
+        assert min(d["days"] for d in r["by_disease"].values()) == days
+        assert r["timeframe"] == next(d["timeframe"] for d in r["by_disease"].values() if d["days"] == days)
+
+
+def test_queue_is_limited(client):
+    taken = [main._waiting.acquire(blocking=False) for _ in range(main.MAX_WAITING)]
+    try:
+        r = client.post("/predict", files={"file": ("a.jpg", jpeg(eye(200)), "image/jpeg")})
+        assert all(taken) and r.status_code == 503 and r.headers["retry-after"]
+    finally:
+        for _ in taken:
+            main._waiting.release()

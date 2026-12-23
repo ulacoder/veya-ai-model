@@ -12,6 +12,7 @@ Two bundle formats are supported (picked from model_bundle/model_config.json):
 import ctypes
 import json
 import os
+import threading
 import time
 from io import BytesIO
 from pathlib import Path
@@ -32,7 +33,10 @@ DISCLAIMER = ("Скрининговая оценка ИИ, не диагноз. 
               "AI screening aid, not a diagnosis.")
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # a phone photo is 3–12 MB; more could exhaust the 512 MB server
-MAX_PIXELS = 60_000_000               # a small file can unpack into a huge image, so pixels are limited too
+MAX_PIXELS = 20_000_000               # unpacked pixels held in memory; a small file can unpack into a huge image
+MAX_JPEG_PIXELS = 220_000_000         # 48–200 MP phone photos are JPEG and can be opened at 1/2, 1/4 or 1/8 size
+FORMATS = ["JPEG", "PNG", "WEBP", "BMP", "TIFF"]  # rare decoders stay closed
+MAX_WAITING = 4                       # one photo is analysed at a time; more than this in the queue get "busy"
 
 app = FastAPI(title="VEYA Fundus Inference API", version="2.1.0")
 app.add_middleware(
@@ -42,6 +46,9 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+_one_at_a_time = threading.Lock()  # two photos at once would not fit into 512 MB
+_waiting = threading.BoundedSemaphore(MAX_WAITING)
 
 _session = None
 _config = None
@@ -111,13 +118,26 @@ def model_name(config: dict) -> str:
 # ----------------------------------------------------------------------------- preprocessing
 def crop_fundus(image: Image.Image, size: int) -> np.ndarray:
     """Crop black borders around the retina and centre it in a square (same as VEYA v2 training)."""
-    arr = np.asarray(image.convert("RGB"))
+    arr = np.asarray(image)
     h, w = arr.shape[:2]
-    gray = arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114
-    thr = max(10.0, float(np.percentile(gray, 5)) + 8)
-    mask = gray > thr
-    rows = np.where(mask.mean(1) > 0.02)[0]
-    cols = np.where(mask.mean(0) > 0.02)[0]
+    # Brightness is counted in whole thousandths, strip by strip: the same border as in training, but a 12 MP photo
+    # no longer needs 300 MB of temporary arrays.
+    strips = range(0, h, 256)
+    grey = lambda y: arr[y:y + 256].astype(np.uint32) @ np.array([299, 587, 114], dtype=np.uint32)  # noqa: E731
+    counts = np.zeros(255_001, dtype=np.int64)
+    for y in strips:
+        counts += np.bincount(grey(y).ravel(), minlength=255_001)
+    rank = (h * w - 1) * 0.05
+    low, high = np.searchsorted(np.cumsum(counts), [int(rank), min(int(rank) + 1, h * w - 1)], side="right")
+    p5 = low + (high - low) * (rank - int(rank))
+    thr = max(10_000.0, p5 + 8_000)
+    row_share, col_count = [], np.zeros(w, dtype=np.int64)
+    for y in strips:
+        bright = grey(y) > thr
+        row_share.append(bright.mean(1))
+        col_count += bright.sum(0)
+    rows = np.where(np.concatenate(row_share) > 0.02)[0]
+    cols = np.where(col_count / h > 0.02)[0]
     if len(rows) < h * 0.2 or len(cols) < w * 0.2:
         y0, y1, x0, x1 = 0, h, 0, w
     else:
@@ -223,14 +243,38 @@ def legacy_response(outputs: dict, config: dict) -> dict:
 GROSS_ISSUES = ("too_dark", "overexposed", "small_field")  # "blurred" (hazy) is left out: cataract eyes look hazy too
 
 
-def quality_hint(gate, image: Image.Image, rgb: np.ndarray, response: dict, lang: str) -> dict:
+UNGRADABLE = {
+    "ru": ("Снимок непригоден для анализа", "Переснимите глаз",
+           ["Протрите линзу адаптера, уберите блики и добейтесь, чтобы был виден диск зрительного нерва",
+            "Если второй снимок тоже не читается, направьте пациента к офтальмологу: сетчатку может закрывать помутнение"]),
+    "en": ("The photo cannot be analysed", "Retake the photo",
+           ["Clean the adapter lens, remove glare and make sure the optic disc is visible",
+            "If the second photo is unreadable too, refer the patient to an ophthalmologist: an opacity may be hiding the retina"]),
+    "kk": ("Сурет талдауға жарамсыз", "Көзді қайта түсіріңіз",
+           ["Адаптер линзасын сүртіңіз, жарқылды кетіріңіз және көру нервінің дискі көрінетін болсын",
+            "Екінші сурет те оқылмаса, пациентті офтальмологқа жіберіңіз: торды бұлыңғырлық жауып тұруы мүмкін"]),
+}
+
+
+def mark_ungradable(response: dict, lang: str) -> None:
+    """No optic disc AND poor quality: neither "healthy" nor "signs found" would be an honest answer."""
+    title, headline, actions = UNGRADABLE.get(lang, UNGRADABLE["ru"])
+    response["gradable"] = False
+    s = response["screening"]
+    for k in ("dr", "glaucoma", "cataract"):
+        s[k].update(status="uncertain", status_ru=STATUS_RU["uncertain"])
+        response["result"][k]["positive"] = False
+    s["dr_stage"]["applies"] = False
+    s["overall"] = {"status": "ungradable", "message_ru": UNGRADABLE["ru"][0] + ". " + UNGRADABLE["ru"][1] + "."}
+    response["recommendations"] = dict(urgency="soon", urgency_label=title, timeframe=headline, headline=title,
+                                       by_disease={}, general=actions, red_flags_title="", red_flags=[])
+
+
+def quality_hint(gate, square: Image.Image, rgb: np.ndarray, an: dict, lang: str) -> dict:
     """Soft hint: the quality net (blur, glare) OR simple checks (too dark, overexposed, little retina in frame).
     On ODIR photos the gate never saw: 4% of clean photos get the hint; blur 100%, dark 98%, glare 85% caught."""
-    hint = gate.hint(image, lang)
-    issues = (response.get("explanation") or {}).get("image_quality", {}).get("issues")
-    if issues is None:
-        a = rgb if rgb.dtype == np.float32 else rgb.astype(np.float32)
-        issues = explain.image_quality(a, explain.anatomy(a))["issues"]
+    hint = gate.hint(square, lang)
+    issues = explain.image_quality(rgb, an)["issues"]
     gross = [i for i in issues if i in GROSS_ISSUES]
     if gross and not hint["retake_suggested"]:
         hint["retake_suggested"] = True
@@ -240,16 +284,30 @@ def quality_hint(gate, image: Image.Image, rgb: np.ndarray, response: dict, lang
 
 
 # ----------------------------------------------------------------------------- routes
+def warm_up(runtime) -> None:
+    """Touches every network once, so its weights are already read from the disk when a photo comes."""
+    if not _one_at_a_time.acquire(blocking=False):
+        return  # a real photo is being analysed and warms everything up itself
+    try:
+        runtime.predict(*runtime.views(Image.new("RGB", (1024, 1024), (150, 70, 40))))
+        release_memory()
+    except Exception as exc:
+        print(f"[WARM-UP] {exc}")
+    finally:
+        _one_at_a_time.release()
+
+
 @app.on_event("startup")
 def preload_model():
     # Load weights at boot so the first /predict from the platform isn't slow.
     try:
         runtime, _ = get_runtime()
         if isinstance(runtime, ens.Ensemble):
-            # one warm-up pass touches every model: if memory is short the boot fails here, before the health
-            # check passes, so the host keeps serving the previous version instead of crashing on a patient photo
-            runtime.predict(Image.new("RGB", (1024, 1024), (150, 70, 40)))
-            release_memory()
+            # The warm-up used to run here and kept the first patient waiting for 45 s more after every sleep.
+            # Now it runs only if nobody has sent a photo by then. The memory limit is checked in CI instead.
+            timer = threading.Timer(20, warm_up, [runtime])
+            timer.daemon = True
+            timer.start()
         print(f"[STARTUP] Model loaded, explanations: {'on' if get_cam_head() else 'off'}")
     except Exception as exc:  # health check will report it
         print(f"[STARTUP] Model failed to load: {exc}")
@@ -291,8 +349,28 @@ def model_info():
     return {k: config[k] for k in keys if k in config}
 
 
+def open_photo(data: bytes) -> Image.Image:
+    try:
+        image = Image.open(BytesIO(data), formats=FORMATS)  # reads the header only
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="The file is not a readable image") from exc
+    pixels = image.width * image.height
+    if pixels > (MAX_JPEG_PIXELS if image.format == "JPEG" else MAX_PIXELS):
+        raise HTTPException(status_code=413, detail="The image has too many pixels")
+    for scale in (2, 4, 8):  # the networks look at 512 px, so a smaller copy of a huge photo loses nothing
+        if image.width * image.height <= MAX_PIXELS:
+            break
+        image = Image.open(BytesIO(data), formats=FORMATS)
+        image.draft("RGB", (image.width // scale, image.height // scale))
+    try:
+        image = ImageOps.exif_transpose(image)
+        return image if image.mode == "RGB" else image.convert("RGB")
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="The file is not a readable image") from exc
+
+
 @app.post("/predict")
-async def predict(
+def predict(
     file: UploadFile = File(...),
     lang: str = Query("ru", description="Language of explanation and recommendations: ru, en, kk"),
     explain_answer: bool = Query(True, alias="explain", description="Add Grad-CAM explanation and recommendations"),
@@ -301,25 +379,31 @@ async def predict(
     if not file.content_type or not file.content_type.startswith("image/"):
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG, or other image file")
 
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="The image is larger than 25 MB")
+    if not _waiting.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="The AI is busy", headers={"Retry-After": "20"})
     try:
-        image = Image.open(BytesIO(data))  # reads the header only
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail="The file is not a readable image") from exc
-    if image.width * image.height > MAX_PIXELS:
-        raise HTTPException(status_code=413, detail="The image has too many pixels")
+        with _one_at_a_time:
+            return analyse([open_photo(data)], lang, explain_answer, heatmap)
+    finally:
+        _waiting.release()
 
+
+def analyse(photo: list, lang: str, explain_answer: bool, heatmap: bool) -> dict:
     try:
         start_time = time.time()
         runtime, config = get_runtime()
-        image = ImageOps.exif_transpose(image)
+        image = photo.pop()  # the only reference, so the full-size photo really leaves the memory below
         print(f"[INFERENCE] Image loaded: {image.size}")  # no file name in the log: it may hold a patient's name
 
         members = None
         if isinstance(runtime, ens.Ensemble):
-            outputs, rgb, members = runtime.predict(image)
+            base, square = runtime.views(image)
+            del image
+            release_memory()
+            outputs, rgb, members = runtime.predict(base, square)
         else:
             names = [o.name for o in runtime.get_outputs()]
             x = preprocess(image, config)
@@ -328,13 +412,19 @@ async def predict(
         response = v2_response(outputs, config) if is_v2(config) else legacy_response(outputs, config)
         if members:
             response["ensemble"] = {"decision": config.get("decision", "brain"), "models": members}
+        gradable, an = True, None
+        if isinstance(runtime, ens.Ensemble) and getattr(runtime, "quality", None) is not None:
+            an = explain.anatomy(rgb)
+            hint = response["quality_hint"] = quality_hint(runtime.quality, square, rgb, an, lang)
+            gradable = not hint["retake_suggested"] or bool((members or {}).get("disc", {}).get("disc_found", True))
+        response["gradable"] = gradable
         cam_head = get_cam_head() if is_v2(config) else None
-        if explain_answer and cam_head:
+        if not gradable:
+            mark_ungradable(response, lang)
+        elif explain_answer and cam_head:
             response["explanation"], response["recommendations"] = explain.explain(
                 rgb, outputs, response["screening"], cam_head, lang, with_images=heatmap, members=members,
-                decision=config.get("decision", "brain"))
-        if isinstance(runtime, ens.Ensemble) and getattr(runtime, "quality", None) is not None:
-            response["quality_hint"] = quality_hint(runtime.quality, image, rgb, response, lang)
+                decision=config.get("decision", "brain"), an=an)
         response["inference_seconds"] = round(time.time() - start_time, 2)
         release_memory()
         print(f"[INFERENCE] {response.get('screening', {}).get('overall', response['result'])} "

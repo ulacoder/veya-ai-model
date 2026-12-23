@@ -76,8 +76,16 @@ def _blur(a: np.ndarray, r: float) -> np.ndarray:
 
 
 def _erode(mask: np.ndarray, px: int) -> np.ndarray:
-    img = Image.fromarray(mask.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(2 * px + 1))
-    return np.asarray(img) > 127
+    """True where the whole square around the pixel is True. Two running sums give the same mask as a 25x25 minimum
+    filter, 0.2-0.4 s faster."""
+    k = 2 * px + 1
+    out = np.pad(mask, px, mode="edge")
+    for axis in (0, 1):
+        holes = np.cumsum(~out, axis=axis, dtype=np.int32)
+        holes = np.concatenate([np.zeros_like(holes.take([0], axis)), holes], axis)
+        n = holes.shape[axis]
+        out = holes.take(range(k, n), axis) == holes.take(range(n - k), axis)
+    return out
 
 
 def anatomy(rgb: np.ndarray) -> dict:
@@ -263,9 +271,9 @@ def disease_finding(key: str, st: dict, stage: int, regions: list, spots: list, 
     ev: list[str] = []
 
     L = {
-        "prob": {"ru": f"Вероятность по оценке ИИ — {p}% (порог решения {thr}%).",
-                 "en": f"AI probability {p}% (decision threshold {thr}%).",
-                 "kk": f"ЖИ бағалауы бойынша ықтималдық — {p}% (шешім шегі {thr}%)."},
+        "prob": {"ru": f"Оценка ИИ — {p} из 100 (порог решения {thr}).",
+                 "en": f"AI score {p} out of 100 (decision threshold {thr}).",
+                 "kk": f"ЖИ бағасы — 100-ден {p} (шешім шегі {thr})."},
         "where": {"ru": f"Сильнее всего на ответ повлияли: {where}; пик внимания — {sector}.",
                   "en": f"The answer relied most on: {where}; attention peak in the {sector}.",
                   "kk": f"Жауапқа ең көп әсер еткен аймақтар: {where}; назар шыңы — {sector}."},
@@ -294,9 +302,9 @@ def disease_finding(key: str, st: dict, stage: int, regions: list, spots: list, 
                               "en": f"Suspicious area {i}: {sec}, {reg}, {h['macula_dd']} disc diameters from the macular centre (signal {h['strength']}%).",
                               "kk": f"Күдікті аймақ {i}: {sec}, {reg}, макула орталығынан {h['macula_dd']} диск диаметрі (сигнал күші {h['strength']}%)."}, lang))
             if macula:
-                ev.append(tr({"ru": "Изменения в пределах 1 диаметра диска от центра макулы — есть риск диабетического макулярного отёка, он угрожает центральному зрению.",
-                              "en": "Changes within 1 disc diameter of the macular centre — risk of diabetic macular oedema, which threatens central vision.",
-                              "kk": "Өзгерістер макула орталығынан 1 диск диаметрі шегінде — орталық көруге қауіп төндіретін макулярлық ісіну қаупі бар."}, lang))
+                ev.append(tr({"ru": "Внимание ИИ приходится на область рядом с центром макулы. Чтобы исключить макулярный отёк, нужна ОКТ макулы.",
+                              "en": "The AI attention falls close to the macular centre. A macular OCT is needed to rule out macular oedema.",
+                              "kk": "ЖИ назары макула орталығына жақын аймаққа түседі. Макулярлық ісінуді жоққа шығару үшін макуланың ОКТ-сы қажет."}, lang))
         else:
             ev.append(tr({"ru": "Микроаневризм, кровоизлияний и экссудатов, характерных для ДР, ИИ не выявил.",
                           "en": "No microaneurysms, haemorrhages or exudates typical of DR were detected.",
@@ -308,9 +316,9 @@ def disease_finding(key: str, st: dict, stage: int, regions: list, spots: list, 
             ev.append(tr({"ru": f"{disc_share}% внимания ИИ приходится на диск зрительного нерва — главную структуру, по которой врач оценивает глаукому.",
                           "en": f"{disc_share}% of the AI attention is on the optic disc — the key structure a doctor checks for glaucoma.",
                           "kk": f"ЖИ назарының {disc_share}% көру нервінің дискіне түседі — дәрігер глаукоманы бағалайтын негізгі құрылым."}, lang))
-            ev.append(tr({"ru": "ИИ обучен на снимках, где глаукому выявляли по увеличенной экскавации (впадине) диска, истончению нейроретинального пояска и асимметрии диска, — картина похожа на эти изменения.",
-                          "en": "The AI learned from images where glaucoma was identified by an enlarged optic cup, a thinner neuroretinal rim and disc asymmetry — this picture resembles those changes.",
-                          "kk": "ЖИ глаукома диск ойығының үлкеюі, нейроретиналдық белдеудің жұқаруы және диск асимметриясы бойынша анықталған суреттерде оқыды — бұл көрініс сол өзгерістерге ұқсайды."}, lang))
+            ev.append(tr({"ru": "ИИ обучен на снимках, где глаукому выявляли по увеличенной экскавации (впадине) диска, истончению нейроретинального пояска, — картина похожа на эти изменения.",
+                          "en": "The AI learned from images where glaucoma was identified by an enlarged optic cup, a thinner neuroretinal rim — this picture resembles those changes.",
+                          "kk": "ЖИ глаукома диск ойығының үлкеюі, нейроретиналдық белдеудің жұқаруы бойынша анықталған суреттерде оқыды — бұл көрініс сол өзгерістерге ұқсайды."}, lang))
             ev.append(tr({"ru": "Подтвердить или исключить глаукому можно только измерением внутриглазного давления, ОКТ диска и полем зрения.",
                           "en": "Glaucoma can only be confirmed by eye-pressure measurement, optic-disc OCT and a visual-field test.",
                           "kk": "Глаукоманы тек көз ішілік қысымды өлшеу, дискінің ОКТ-сы және көру өрісі арқылы растауға болады."}, lang))
@@ -334,9 +342,9 @@ def disease_finding(key: str, st: dict, stage: int, regions: list, spots: list, 
                           "en": "The image is slightly blurred, but the AI found no haze typical of cataract.",
                           "kk": "Сурет сәл бұлыңғыр, бірақ ЖИ катарактаға тән бұлыңғырлықты таппады."}, lang))
         else:
-            ev.append(tr({"ru": "Сосуды и диск видны чётко — признаков помутнения хрусталика нет.",
-                          "en": "Vessels and disc are sharp — no sign of lens opacity.",
-                          "kk": "Тамырлар мен диск анық көрінеді — көз бұршағының бұлыңғырлығы белгілері жоқ."}, lang))
+            ev.append(tr({"ru": "Сосуды и диск видны чётко, помутнения ИИ не заметил. Начальную катаракту по снимку можно пропустить, проверьте остроту зрения.",
+                          "en": "Vessels and disc are sharp, the AI noticed no haze. Early cataract can be missed on a photo, so check visual acuity.",
+                          "kk": "Тамырлар мен диск анық көрінеді, ЖИ бұлыңғырлықты байқамады. Бастапқы катаракта суретте көрінбеуі мүмкін, көру өткірлігін тексеріңіз."}, lang))
 
     if status == "uncertain":
         ev.append(tr({"ru": "Вероятность близка к порогу — ИИ не делает вывод сам и передаёт решение врачу.",
@@ -350,11 +358,8 @@ def disease_finding(key: str, st: dict, stage: int, regions: list, spots: list, 
 
 
 # ============================================================================ recommendations
-URGENCY_ORDER = ["routine", "planned", "soon", "urgent", "emergency"]
-
-
-def _rec(urgency, timeframe, headline, actions, exams=None):
-    return dict(urgency=urgency, timeframe=timeframe, headline=headline, actions=actions, exams=exams or [])
+def _rec(urgency, days, timeframe, headline, actions, exams=None):
+    return dict(days=days, urgency=urgency, timeframe=timeframe, headline=headline, actions=actions, exams=exams or [])
 
 
 def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang: str) -> dict | None:
@@ -363,14 +368,14 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
         return None
     if key == "dr":
         if status == "uncertain":
-            return _rec("soon", L({"ru": "в течение 2–4 недель", "en": "within 2–4 weeks", "kk": "2–4 апта ішінде"}),
+            return _rec("soon", 30, L({"ru": "в течение 1 месяца", "en": "within 1 month", "kk": "1 ай ішінде"}),
                         L({"ru": "Осмотр глазного дна у офтальмолога для уточнения", "en": "Fundus examination by an ophthalmologist to clarify",
                            "kk": "Нақтылау үшін офтальмологта көз түбін тексеру"}),
                         [L({"ru": "Сдать анализ на гликированный гемоглобин (HbA1c) и глюкозу крови", "en": "Check HbA1c and blood glucose",
                             "kk": "Гликирленген гемоглобин (HbA1c) мен қандағы глюкозаны тексеру"})],
                         [L({"ru": "Осмотр глазного дна с расширением зрачка", "en": "Dilated fundus examination", "kk": "Қарашықты кеңейтіп көз түбін тексеру"})])
         if stage >= 4:
-            return _rec("urgent", L({"ru": "срочно, в течение 24–72 часов", "en": "urgently, within 24–72 hours", "kk": "шұғыл, 24–72 сағат ішінде"}),
+            return _rec("urgent", 3, L({"ru": "срочно, в течение 24–72 часов", "en": "urgently, within 24–72 hours", "kk": "шұғыл, 24–72 сағат ішінде"}),
                         L({"ru": "Срочно посетите офтальмолога (ретинолога): подозрение на пролиферативную ДР",
                            "en": "See an ophthalmologist (retina specialist) urgently: suspected proliferative DR",
                            "kk": "Офтальмологқа (ретинологқа) шұғыл барыңыз: пролиферативті ДР күдігі"}),
@@ -386,7 +391,7 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
                          L({"ru": "Решение о лазерной коагуляции или анти-VEGF терапии", "en": "Decision on laser photocoagulation or anti-VEGF therapy",
                             "kk": "Лазерлік коагуляция немесе анти-VEGF терапиясы туралы шешім"})])
         if stage == 3:
-            return _rec("urgent", L({"ru": "в течение 7 дней", "en": "within 7 days", "kk": "7 күн ішінде"}),
+            return _rec("urgent", 7, L({"ru": "в течение 7 дней", "en": "within 7 days", "kk": "7 күн ішінде"}),
                         L({"ru": "Срочная консультация ретинолога: тяжёлая непролиферативная ДР, высокий риск перехода в пролиферативную",
                            "en": "Urgent retina consultation: severe non-proliferative DR with a high risk of progression",
                            "kk": "Ретинологтың шұғыл кеңесі: ауыр пролиферативті емес ДР, асқыну қаупі жоғары"}),
@@ -399,7 +404,7 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
                          L({"ru": "ОКТ сетчатки", "en": "Retinal OCT", "kk": "Тордың ОКТ-сы"}),
                          L({"ru": "Возможна панретинальная лазеркоагуляция", "en": "Panretinal laser may be considered", "kk": "Панретиналды лазерлік коагуляция қарастырылуы мүмкін"})])
         if stage == 2:
-            r = _rec("soon", L({"ru": "в течение 1 месяца", "en": "within 1 month", "kk": "1 ай ішінде"}),
+            r = _rec("soon", 30, L({"ru": "в течение 1 месяца", "en": "within 1 month", "kk": "1 ай ішінде"}),
                      L({"ru": "Консультация офтальмолога: умеренная непролиферативная ДР", "en": "Ophthalmology consultation: moderate non-proliferative DR",
                         "kk": "Офтальмолог кеңесі: орташа пролиферативті емес ДР"}),
                      [L({"ru": "Контроль сахара, давления и холестерина вместе с эндокринологом/терапевтом",
@@ -410,16 +415,14 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
                      [L({"ru": "Осмотр глазного дна с расширением зрачка", "en": "Dilated fundus examination", "kk": "Қарашықты кеңейтіп көз түбін тексеру"}),
                       L({"ru": "ОКТ макулы", "en": "Macular OCT", "kk": "Макуланың ОКТ-сы"})])
         else:
-            r = _rec("planned", L({"ru": "в течение 3 месяцев", "en": "within 3 months", "kk": "3 ай ішінде"}),
-                     L({"ru": "Плановый визит к офтальмологу: ранние признаки ДР", "en": "Planned ophthalmology visit: early signs of DR",
+            r = _rec("soon", 30, L({"ru": "в течение 1 месяца", "en": "within 1 month", "kk": "1 ай ішінде"}),
+                     L({"ru": "Визит к офтальмологу: ранние признаки ДР", "en": "Ophthalmology visit: early signs of DR",
                         "kk": "Офтальмологқа жоспарлы бару: ДР-ның ерте белгілері"}),
                      [L({"ru": "Держите сахар в целевом диапазоне — на этой стадии изменения обратимы", "en": "Keep glucose in the target range — changes at this stage can regress",
                          "kk": "Қантты мақсатты деңгейде ұстаңыз — бұл сатыда өзгерістер қайтымды"}),
                       L({"ru": "Повторный скрининг через 6–12 месяцев", "en": "Repeat screening in 6–12 months", "kk": "6–12 айдан кейін қайта скрининг"})],
                      [L({"ru": "Осмотр глазного дна с расширением зрачка", "en": "Dilated fundus examination", "kk": "Қарашықты кеңейтіп көз түбін тексеру"})])
         if macula:
-            r["urgency"] = URGENCY_ORDER[max(URGENCY_ORDER.index(r["urgency"]), URGENCY_ORDER.index("urgent"))]
-            r["timeframe"] = L({"ru": "в течение 7 дней", "en": "within 7 days", "kk": "7 күн ішінде"})
             plain_oct = L({"ru": "ОКТ макулы", "en": "Macular OCT", "kk": "Макуланың ОКТ-сы"})
             r["exams"] = [e for e in r["exams"] if e != plain_oct]
             r["exams"].append(L({"ru": "ОКТ макулы — исключить макулярный отёк", "en": "Macular OCT to rule out macular oedema",
@@ -427,7 +430,7 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
         return r
     if key == "glaucoma":
         sure = status == "positive"
-        return _rec("soon" if sure else "planned",
+        return _rec("soon", 14 if sure else 30,
                     L({"ru": "в течение 2 недель", "en": "within 2 weeks", "kk": "2 апта ішінде"}) if sure else
                     L({"ru": "в течение 1 месяца", "en": "within 1 month", "kk": "1 ай ішінде"}),
                     L({"ru": "Обследование у офтальмолога на глаукому", "en": "Glaucoma work-up by an ophthalmologist", "kk": "Офтальмологта глаукомаға тексерілу"}),
@@ -440,7 +443,7 @@ def disease_recommendation(key: str, status: str, stage: int, macula: bool, lang
                      L({"ru": "ОКТ диска зрительного нерва", "en": "Optic-disc OCT", "kk": "Көру нерві дискінің ОКТ-сы"}),
                      L({"ru": "Компьютерная периметрия (поле зрения)", "en": "Visual-field test (perimetry)", "kk": "Компьютерлік периметрия (көру өрісі)"})])
     if key == "cataract":
-        return _rec("planned", L({"ru": "в течение 1–3 месяцев", "en": "within 1–3 months", "kk": "1–3 ай ішінде"}),
+        return _rec("planned", 90, L({"ru": "в течение 1–3 месяцев", "en": "within 1–3 months", "kk": "1–3 ай ішінде"}),
                     L({"ru": "Плановая консультация офтальмолога по поводу катаракты", "en": "Planned ophthalmology consultation for cataract",
                        "kk": "Катаракта бойынша офтальмологтың жоспарлы кеңесі"}),
                     [L({"ru": "Если зрение мешает читать, водить машину или работать — обсудите операцию (факоэмульсификацию)",
@@ -472,7 +475,7 @@ def recommendations(screening: dict, stage: int, macula: bool, quality: dict, la
         if r:
             per[k] = r
     if per:
-        top = max(per.values(), key=lambda r: URGENCY_ORDER.index(r["urgency"]))
+        top = min(per.values(), key=lambda r: r["days"])  # the headline is the earliest deadline
         urgency, timeframe, headline = top["urgency"], top["timeframe"], top["headline"]
     else:
         urgency = "routine"
@@ -541,10 +544,10 @@ def brain_line(key: str, final: float, members: dict, lang: str, decision: str =
 
 
 def explain(rgb: np.ndarray, outputs: dict, screening: dict, cam_head: CamHead, lang: str = "ru",
-            with_images: bool = True, members: dict | None = None, decision: str = "brain") -> dict:
+            with_images: bool = True, members: dict | None = None, decision: str = "brain", an: dict | None = None) -> dict:
     lang = lang if lang in LANGS else "ru"
     s = rgb.shape[0]
-    an = anatomy(rgb)
+    an = an or anatomy(rgb)
     regions_m = region_masks(an, s)
     stage = int(screening["dr_stage"]["class"])
 
@@ -590,9 +593,9 @@ def explain(rgb: np.ndarray, outputs: dict, screening: dict, cam_head: CamHead, 
                                  "en": "The decision was made by the brain on top of three networks.",
                                  "kk": "Шешімді үш нейрожелі негізінде «ми» қабылдады."}, lang)
     else:
-        summary = tr({"ru": "Ни по одной из трёх болезней ИИ не нашёл значимых изменений: сосуды, диск зрительного нерва и макула выглядят типично для здорового глаза.",
-                      "en": "The AI found no significant changes for any of the three diseases: vessels, optic disc and macula look typical of a healthy eye.",
-                      "kk": "ЖИ үш аурудың ешқайсысы бойынша елеулі өзгерістер таппады: тамырлар, көру нервінің дискі және макула сау көзге тән."}, lang)
+        summary = tr({"ru": "ИИ не выявил признаков диабетической ретинопатии, глаукомы и катаракты. Это не исключает болезнь: при жалобах нужен осмотр офтальмолога.",
+                      "en": "The AI detected no signs of diabetic retinopathy, glaucoma or cataract. This does not rule out disease: a patient with complaints needs an eye examination.",
+                      "kk": "ЖИ диабеттік ретинопатия, глаукома және катаракта белгілерін анықтамады. Бұл ауруды жоққа шығармайды: шағым болса, офтальмологтың тексеруі қажет."}, lang)
 
     qtext = []
     Q = {"too_dark": {"ru": "снимок тёмный", "en": "image is too dark", "kk": "сурет тым қараңғы"},
