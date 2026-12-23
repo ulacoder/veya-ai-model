@@ -86,11 +86,13 @@ def deglare(crop: np.ndarray, empty: np.ndarray, clip_level: int = 248):
     ring = (rad > 0.45) & (rad < 0.65) & ~lost
     out = np.empty_like(c)
     for k in range(3):
-        base = np.percentile(c[..., k][ring] - r[..., k][ring], 10)   # the darkest retina around the haze
-        a = np.percentile((c[..., k][haze] - max(base, 0)) / np.maximum(r[..., k][haze], 1e-4), 15)
+        a = 1.0
+        if ring.sum() > 200 and haze.sum() > 200:                     # otherwise the frame is overexposed: no estimate
+            base = np.percentile(c[..., k][ring] - r[..., k][ring], 10)   # the darkest retina around the haze
+            a = np.percentile((c[..., k][haze] - max(base, 0)) / np.maximum(r[..., k][haze], 1e-4), 15)
         out[..., k] = c[..., k] - np.clip(a, 0.3, 1.15) * r[..., k]
     out = (np.clip(out, 0, 1) ** (1 / GAMMA) * 255).astype(np.uint8)
-    return cv2.inpaint(out, lost.astype(np.uint8), 7, cv2.INPAINT_TELEA), float(lost.sum() / (rad < 0.97).sum()), q
+    return cv2.inpaint(out, lost.astype(np.uint8), 7, cv2.INPAINT_TELEA), min(1.0, float(lost.sum() / (rad < 0.97).sum())), q
 
 
 def steady_circles(circles, window: int = 9):
