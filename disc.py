@@ -91,8 +91,8 @@ class DiscModel:
         b = _sigmoid(sess.run(None, {name: x[..., ::-1].copy()})[0])
         return a, b
 
-    def predict(self, image: Image.Image) -> dict:
-        im = fundus_square(image.convert("RGB"))
+    def predict(self, im: Image.Image) -> dict:
+        """im: the 512 px view made by fundus_square."""
         a, b = self._flip_avg(self.seg, self.seg_in, _to_input(im.resize((self.seg_size, self.seg_size), Image.BILINEAR)))
         prob = ((a + b[..., ::-1]) / 2)[0, 0]
         cx, cy, side, ok = disc_box(prob, 512)

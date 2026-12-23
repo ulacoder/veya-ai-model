@@ -16,3 +16,15 @@ jobs:
       - run: pip install -r requirements.txt pytest httpx
       - run: python tools/join_weights.py model_bundle/ensemble
       - run: pytest -q tests
+  memory:
+    # The live server has 512 MB. The container must analyse big phone photos inside that limit.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t veya-ai .
+      - run: docker run -d --name ai --memory 512m --memory-swap 512m -p 8000:8000 veya-ai
+      - run: |
+          pip install pillow requests
+          python tools/check_memory.py http://127.0.0.1:8000
+      - if: always()
+        run: docker inspect ai --format 'OOMKilled={{.State.OOMKilled}} status={{.State.Status}}'; docker logs ai | tail -20
