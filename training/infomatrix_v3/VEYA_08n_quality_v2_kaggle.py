@@ -5,6 +5,9 @@
 #     EyePACS photos, github.com/HzFu/EyeQ) following OUR patient split, plus made defects. Cataract photos are taught
 #     as "usable": a cloudy lens is a finding, not a bad photo. Motion blur, overexposure and retina out of frame are
 #     never shown in training and serve as unseen-defect tests. DeepDRiD quality grades are an external test.
+#     v2.1: slight blur, small reflections and the adapter simulation are applied to photos that experts REJECT too (label
+#     stays "reject"). In the first run only acceptable photos got them, and the net learned "slightly blurred = fine"
+#     (16% of clean healthy photos rejected, 0% after a slight blur). The first recipe is retrained here as an ablation.
 #     The threshold is fixed on validation: at most 5% of photos that experts call good/usable are rejected.
 #  B. Does the gate help? A stream of test photos with 30% spoiled ones, with and without the gate; blur table from 08m.
 #  C. Probabilities: Platt scaling (slope + shift) on val, checked on test and on external cameras.
@@ -68,7 +71,7 @@ def run(fn, limit=1800):
     try:
         fn(); log('done', fn.__name__)
     except Exception:
-        log('FAILED', fn.__name__); traceback.print_exc(); MD.append(f'**{fn.__name__} failed, see log**')
+        log('FAILED', fn.__name__); traceback.print_exc(); MD.append(f'**{fn.__name__} failed: {traceback.format_exc()[-400:]}**')
     finally:
         signal.alarm(0)
     json.dump(R, open(f'{OUT}/checks_08n.json', 'w'), indent=1, default=float)
@@ -284,7 +287,21 @@ def eyeq():
     return GATE['eyeq']
 
 
-def train_gate():
+def shortcut_test():
+    te = eyeq(); te = te[te.split == 'test']; out = {}
+    for name, k in [('experts: reject', 2), ('experts: usable', 1), ('experts: good', 0)]:
+        g = te[te.q == k]; b = read(g.sample(min(len(g), 400), random_state=1))
+        for ch, f in [('none', lambda im, rng: im), ('blur sigma 1', lambda im, rng: blur(im, 1)), ('blur sigma 2', lambda im, rng: blur(im, 2)),
+                      ('blur sigma 3', lambda im, rng: blur(im, 3)), ('small reflection', lambda im, rng: glare(im, rng, False)), ('adapter simulation', adapter_ok)]:
+            rng = np.random.default_rng(4); out[f'{name}|{ch}'] = float((p_reject([f(im, rng) for im in b]) > GATE['thr']).mean())
+    return out
+
+
+def train_first_recipe():
+    train_gate(False)
+
+
+def train_gate(benign_on_reject=True):
     d = eyeq(); tr = d[d.split == 'train']
     cap = lambda g, n: g.sample(min(n, len(g)), random_state=0)
     parts = [cap(tr[tr.q == 0], 8000), cap(tr[tr.q == 1], 5000), cap(tr[tr.q == 2], 5000)]
@@ -295,7 +312,9 @@ def train_gate():
     oth['q'] = 3
     s = pd.concat(parts + [oth]).reset_index(drop=True); q = s.q.values
     R['gate_train'] = {str(k): int(v) for k, v in s.q.value_counts().items()}
-    ims = read(s); log('gate images in memory', len(ims), R['gate_train'])
+    if 'ims' not in GATE:
+        GATE['ims'] = read(s)
+    ims = GATE['ims']; log('gate images in memory', len(ims), R['gate_train'], 'benign_on_reject', benign_on_reject)
     va = d[d.split == 'val']; va = cap(va, 200 if SMOKE else 4000); vim = read(va); vy = (va.q.values == 2).astype(int)
     m = timm.create_model('efficientnet_b0', pretrained=not SMOKE, num_classes=3, drop_rate=0.2).to(DEV); GATE['model'] = m
     opt = torch.optim.AdamW(m.parameters(), lr=4e-4, weight_decay=0.02)
@@ -305,7 +324,13 @@ def train_gate():
 
     def item(i, seed):
         rng = np.random.default_rng(seed); im, y = ims[i], soft[q[i]]
-        if q[i] != 2:
+        if q[i] == 2:
+            u = rng.random()
+            if benign_on_reject and u < 0.25:
+                im = adapter_ok(im, rng)
+            elif benign_on_reject and u < 0.40:
+                im = glare(im, rng, False) if rng.random() < .5 else blur(im, rng.uniform(1.5, 3.5))
+        else:
             u = rng.random()
             if u < 0.22:                                        # gross defect: retake
                 im = list(TRAIN_DEFECTS.values())[int(rng.integers(3))](im, rng); y = soft[2]
@@ -335,7 +360,18 @@ def train_gate():
         if a > best:
             best, state = a, {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
     m.load_state_dict(state); m.eval()
-    GATE['thr'] = float(np.quantile(p_reject(vim)[vy == 0], 0.95)); R['gate'] = {'val_auc': best, 'thr': GATE['thr']}
+    GATE['thr'] = float(np.quantile(p_reject(vim)[vy == 0], 0.95))
+    R.setdefault('gate', {}).setdefault('shortcut', {})['fixed' if benign_on_reject else 'first recipe'] = shortcut_test()
+    if not benign_on_reject:
+        return
+    GATE.pop('ims'); R['gate'].update(val_auc=best, thr=GATE['thr'])
+    S = R['gate']['shortcut']
+    MD.extend(['## A0. Shortcut test: share of photos rejected (internal test, EyeQ human grades)', '',
+               'A bad photo must stay bad after a slight blur or through the adapter; a good one must stay good.', '',
+               '| photos | change | first recipe | fixed recipe |', '|---|---|---|---|'])
+    for k in S['fixed']:
+        MD.append(f'| {k.replace("|", " | ")} | {S["first recipe"][k]:.1%} | {S["fixed"][k]:.1%} |' if 'first recipe' in S else f'| {k} | - | {S["fixed"][k]:.1%} |')
+    MD.append('')
     cfg = {'arch': 'efficientnet_b0', 'size': QS, 'classes': ['good', 'usable', 'reject'], 'reject_threshold': GATE['thr'],
            'preprocess': 'square fundus crop as in data_prep, INTER_AREA resize, ImageNet mean/std'}
     torch.save({'model': state, 'cfg': cfg}, f'{OUT}/quality_gate_v2.pt'); json.dump(cfg, open(f'{OUT}/quality_gate_v2.json', 'w'), indent=1)
@@ -407,18 +443,11 @@ def test_gate():
 
 def test_deepdrid():
     """External human grades (China). The new gate never saw DeepDRiD; the old one was trained on its training part."""
-    import kagglehub
-    root = kagglehub.dataset_download('yoctoman/deepdrid')
+    base = os.environ.get('VEYA_DEEPDRID', 'https://raw.githubusercontent.com/deepdrdoc/DeepDRiD/master/regular_fundus_images')
     rows = []
-    for f in glob.glob(f'{root}/**/*.csv', recursive=True):
-        if 'regular' not in f.lower():
-            continue
-        c = pd.read_csv(f); cols = {k.lower().strip(): k for k in c.columns}
-        qc = next((cols[k] for k in cols if 'overall' in k and 'qual' in k), None)
-        if qc is None or 'image_id' not in cols:
-            continue
-        for i, v in zip(c[cols['image_id']].astype(str), c[qc]):
-            rows.append(('deepdrid/dd_' + i, 'official validation' if 'valid' in f.lower() else 'other', float(v)))
+    for part in ('training', 'validation'):
+        c = pd.read_csv(f'{base}/regular-fundus-{part}/regular-fundus-{part}.csv')
+        rows += [('deepdrid/dd_' + str(i), f'official {part}', float(v)) for i, v in zip(c['image_id'], c['Overall quality'])]
     q = pd.DataFrame(rows, columns=['image_id', 'part', 'good']).drop_duplicates('image_id')
     q = q[q.image_id.isin(LI.index)]; q['path'] = LI.loc[q.image_id, 'path'].values
     MD.extend(['### DeepDRiD, external human quality grades', '', '| part | n (bad) | gate | AUC | caught bad | wrongly rejected good |', '|---|---|---|---|---|---|'])
@@ -523,7 +552,8 @@ def check_stream():
 run(check_probabilities, 600)
 run(load_images_and_models, 2400)
 run(check_g1020, 600)
-run(train_gate, 7200)
+run(train_first_recipe, 5400)
+run(train_gate, 5400)
 run(export_gate, 600)
 run(test_gate, 2400)
 run(test_deepdrid, 1800)
