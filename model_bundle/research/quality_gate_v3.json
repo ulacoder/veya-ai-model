@@ -1,0 +1,13 @@
+{
+ "arch": "efficientnet_b0",
+ "size": 384,
+ "classes": [
+  "good",
+  "usable",
+  "reject",
+  "not_retina"
+ ],
+ "reject_threshold": 0.1612987220287323,
+ "bad_score": "P(reject) + P(not_retina)",
+ "preprocess": "square fundus crop as in data_prep, INTER_AREA resize, ImageNet mean/std"
+}
