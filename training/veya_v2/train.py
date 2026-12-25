@@ -70,6 +70,9 @@ MODELS["vit_ad"] = dict(MODELS["vit"], epochs=9, lr=2.5e-5)
 MODELS["convnext_rf"] = dict(MODELS["convnext"], epochs=6, lr=5e-5)
 MODELS["vit_rf"] = dict(MODELS["vit"], epochs=6, lr=1.5e-5)
 MODELS["effv2s_rf"] = dict(MODELS["effv2s"], epochs=5, lr=1e-4)
+# 08t: the same two networks at a higher resolution (small DR lesions), from their _rf weights.
+MODELS["convnext_hr"] = dict(MODELS["convnext"], size=512, bs=8, accum=4, epochs=8, lr=6e-5)
+MODELS["vit_hr"] = dict(MODELS["vit"], size=392, bs=8, accum=4, epochs=8, lr=2.5e-5, kwargs=dict(img_size=392))
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32) * 255
 STD = np.array([0.229, 0.224, 0.225], np.float32) * 255
@@ -164,6 +167,7 @@ def adapter_sim(img: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 # Probability of the real reflections of the adapter prototype (0 = off, so earlier runs are unchanged).
 REFLECT_AUG = float(os.environ.get("VEYA_REFLECT_AUG", "0"))
+REFLECT_SUB = float(os.environ.get("VEYA_REFLECT_SUB", "0.5"))   # share of those photos that are "cleaned" (slow)
 _EMPTY: dict = {}
 
 
@@ -192,7 +196,7 @@ def reflect_sim(img: np.ndarray, rng: np.random.Generator, which="a", gain=(0.4,
     x = np.clip(x, 0, 1) ** (1 / AF.GAMMA) * 255 * lens + rng.normal(0, rng.uniform(1, 4), img.shape)
     ok, buf = cv2.imencode(".jpg", np.clip(x, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(60, 95))])
     x = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
-    if deglare if deglare is not None else rng.random() < 0.5:
+    if deglare if deglare is not None else rng.random() < REFLECT_SUB:
         if ("a", s) not in _EMPTY:
             e = cv2.imread(str(root / "training" / "assets" / "adapter_empty_a.png"))
             _EMPTY[("a", s)] = cv2.resize(cv2.cvtColor(e, cv2.COLOR_BGR2RGB), (s, s), interpolation=cv2.INTER_AREA)
@@ -513,7 +517,14 @@ def train_model(key: str, data_dir="/content/veya_data", drive_dir="/content/dri
     init = os.environ.get("VEYA_INIT_FROM", "")
     if init and not (out_dir / "last.pt").exists():
         ck0 = torch.load(init, map_location="cpu", weights_only=False)
-        sd = ck0.get("ema") or ck0["model"]
+        sd = dict(ck0.get("ema") or ck0["model"])
+        pe, new = "backbone.pos_embed", model.state_dict().get("backbone.pos_embed")
+        if new is not None and pe in sd and sd[pe].shape != new.shape:      # ViT at another resolution
+            from timm.layers import resample_abs_pos_embed
+            bb = model.backbone
+            npt = 0 if getattr(bb, "no_embed_class", False) else bb.num_prefix_tokens
+            sd[pe] = resample_abs_pos_embed(sd[pe].float(), new_size=list(bb.patch_embed.grid_size), num_prefix_tokens=npt)
+            print(f"pos_embed resampled to {tuple(sd[pe].shape)}")
         missing, unexpected = model.load_state_dict({k: v.float() for k, v in sd.items()}, strict=False)
         print(f"init from {init}: missing {len(missing)}, unexpected {len(unexpected)}", flush=True)
     if cfg.get("channels_last") and device == "cuda":
