@@ -10,6 +10,11 @@
 #     Two larger networks look at the disc: one wide (with the nerve fibre layer around it), one tight. They learn from
 #     doctors' labels and, on cameras without glaucoma labels, from the soft answers of the whole-photo networks.
 #     Extra input: deathtrooper/multichannel-glaucoma-benchmark-dataset (SMDG, disc and cup masks; PAPILA masks only for the test).
+#  y  LIGHT AND SWELLING. Two small networks learn the answers of the four best ones on 98 thousand photos, with glare and
+#     camera change: `mini` for a cheap server, `phone` small enough to work offline. And one new sign: a swollen optic disc
+#     (raised pressure in the skull). It is tested on clinics it never saw: train on all sources but one, test on that one.
+#     Extra inputs: 08u, 08v; shashwatwork/identification-of-pseudopapilledema (Kim's Eye Hospital, OSF 2W5CE),
+#     andrewmvd/retinal-disease-classification (RFMiD labels), abhinav099802/eye-disease-image-dataset, linchundan/fundusimage1000.
 #  x  THE CHOICE. No training: puts the predictions of all runs together and chooses the final ensemble on validation.
 #
 #  New in training: part of the PATIENTS of Bangladesh (FD3611, smartphone) and Morocco (FDR26), retinopathy labels only
@@ -22,7 +27,7 @@
 # Kaggle, GPU T4 x2, Internet ON, about 9 h. Inputs: 08a, 08a5, 08a6, 08b, 08c, 08f, 08i, 08j, veya-08l (08r), veya-08m (08q), 08s, 08t.
 import os, sys, glob, json, time, math, re, shutil, subprocess, tarfile, traceback, zipfile, hashlib
 SMOKE = os.environ.get('VEYA_SMOKE') == '1'; PLAN = os.environ.get('VEYA_PLAN', 'u')
-ROLE = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ('train', 'eval', 'teach', 'student', 'disc2', 'seg') else 'main'
+ROLE = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ('train', 'eval', 'teach', 'student', 'disc2', 'seg', 'swell') else 'main'
 if not SMOKE and ROLE == 'main':
     subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'timm', 'huggingface_hub'], check=False, timeout=900)
     if not os.path.exists('/tmp/vr'):
@@ -50,12 +55,14 @@ T.MODELS['convnext_v'] = dict(T.MODELS['convnext_hr'], epochs=9, lr=5e-5, drop_p
 T.MODELS['vit_v'] = dict(T.MODELS['vit_hr'], size=448, epochs=9, lr=2e-5, drop_path=.2, kwargs=dict(img_size=448))
 for k in ('convnext_w', 'convnext_z'): T.MODELS[k] = T.MODELS['convnext_u']
 T.MODELS['vit_w'] = T.MODELS['vit_u']
+T.MODELS['mini'] = dict(timm='convnextv2_nano.fcmae_ft_in22k_in1k_384', size=448, bs=16, accum=2, lr=1e-4, epochs=24, samples_per_epoch=48000, drop_path=.1)
+T.MODELS['phone'] = dict(timm='convnextv2_pico.fcmae_ft_in1k', size=352, bs=32, accum=1, lr=1.5e-4, epochs=36, samples_per_epoch=48000, drop_path=.05)
 if SMOKE:                                                     # tiny networks, a few steps: only checks that the code runs
     for k in list(T.MODELS):
         v = 'vit' in k or 'rfdino' in k; s = 112 if v else 128
         T.MODELS[k] = dict(timm='vit_tiny_patch16_224' if v else 'resnet10t', size=s, bs=8, accum=1, lr=1e-4, epochs=1, samples_per_epoch=16, **({'kwargs': dict(img_size=s)} if v else {}))
         if 'rfdino' in k: T.MODELS[k]['hf'] = ('x', 'y')
-        if k in ('convnext_v', 'vit_v'): T.MODELS[k]['epochs'] = 2
+        if k in ('convnext_v', 'vit_v', 'mini', 'phone'): T.MODELS[k]['epochs'] = 2
 DISC2 = {'disc_wide': ('convnext_small.fb_in22k_ft_in1k_384', 384, 2.0, 8, 6e-5), 'disc_tight': ('vit_base_patch14_dinov2.lvd142m', 336, 1.1, 12, 2.5e-5)}      # timm name, pixels, side of the cut-out / 2.2 disc diameters, batch, learning rate
 if SMOKE: DISC2 = {'disc_wide': ('resnet10t', 96, 2.0, 8, 1e-4), 'disc_tight': ('vit_tiny_patch16_224', 96, 1.1, 8, 1e-4)}
 sig = lambda x: 1 / (1 + np.exp(-np.clip(np.asarray(x, np.float64), -40, 40)))
@@ -180,7 +187,8 @@ if ROLE == 'student':
     class DS(T.FundusDS):
         def __getitem__(s, i): return super().__getitem__(i)[0], torch.from_numpy(soft[i].copy()), torch.from_numpy(hard[i].copy())
 
-    m = T.build_model(key, pretrained=False); sd = {k: v.float() if v.is_floating_point() else v for k, v in torch.load(init, map_location='cpu', weights_only=False)['model'].items()}; pe = 'backbone.pos_embed'
+    fresh = init == 'imagenet'; m = T.build_model(key, pretrained=fresh and not SMOKE); pe = 'backbone.pos_embed'
+    sd = {k: v.float() if v.is_floating_point() else v for k, v in (m.state_dict() if fresh else torch.load(init, map_location='cpu', weights_only=False)['model']).items()}
     if pe in sd and sd[pe].shape != m.state_dict()[pe].shape:
         from timm.layers import resample_abs_pos_embed
         b = m.backbone; sd[pe] = resample_abs_pos_embed(sd[pe], new_size=list(b.patch_embed.grid_size), num_prefix_tokens=0 if getattr(b, 'no_embed_class', False) else b.num_prefix_tokens)
@@ -256,6 +264,56 @@ if ROLE == 'disc2':
         os.makedirs(f'{OUT}/models/{key}', exist_ok=True); json.dump(hist, open(f'{OUT}/models/{key}/history.json', 'w'), indent=1)
         if sco > best: best = sco; torch.save({'model': m.state_dict(), 'size': size, 'timm': name, 'scale': scale, 'val': sco}, f'{OUT}/models/{key}/best.pt')
         m.load_state_dict(live); ep += 1
+    sys.exit(0)
+
+# ------------------------------------------------------------------------------------------------ worker: swollen optic disc (plan y)
+if ROLE == 'swell':
+    import timm
+    SIZE = 96 if SMOKE else 320; A = pd.read_csv(f'{DATA}/swell.csv'); E = pd.read_csv(f'{DATA}/evalset.csv', low_memory=False); ev = E[E.disc_rows == 1]
+
+    class SD(torch.utils.data.Dataset):
+        def __init__(s, d, train): s.d, s.t, s.b, s.p = d, train, d[['bx', 'by', 'bs']].values.astype(float), d.path.tolist()
+
+        def __len__(s): return len(s.p)
+
+        def __getitem__(s, i):
+            rng = np.random.default_rng((os.getpid() * 1_000_003 + i * 7919 + int(time.time() * 1e6)) % 2 ** 32) if s.t else None; im = T.load_image(os.path.join(DATA, s.p[i]), 512)
+            if not s.t: return norm(closeup(im, s.b[i], SIZE).astype(np.float32)), 0
+            b = s.b[i].copy(); b[2] *= rng.uniform(.75, 1.35); x = closeup(noisy(im, rng), b, SIZE, rng)
+            if rng.random() < .5: k = int(rng.uniform(96, SIZE)) if SIZE > 100 else 64; x = cv2.resize(cv2.resize(np.clip(x, 0, 255).astype(np.uint8), (k, k), interpolation=cv2.INTER_AREA), (SIZE, SIZE), interpolation=cv2.INTER_LINEAR)      # one of the sources is small jpegs
+            return norm(colour(x, rng)), int(s.d.y.values[i])
+
+    def scores(m, d):
+        o = []; m.eval()
+        with torch.no_grad():
+            for x, _ in torch.utils.data.DataLoader(SD(d, False), 32, num_workers=NW):
+                x = x.to(DEV)
+                with torch.autocast(DEV, dtype=torch.float16, enabled=DEV == 'cuda'): o.append(((m(x).float().softmax(1) + m(x.flip(3)).float().softmax(1)) / 2).cpu().numpy())
+        return np.concatenate(o)
+
+    for fold in sys.argv[2:]:
+        try:
+            tr = A[(A.group != fold) & ((fold != 'all') | (A.val == 0))].reset_index(drop=True); te = A[(A.group == fold) | ((fold == 'all') & (A.val == 1))].reset_index(drop=True); torch.manual_seed(2026); t0 = time.time()
+            m = timm.create_model('resnet10t' if SMOKE else 'convnext_tiny.fb_in22k_ft_in1k_384', pretrained=not SMOKE, num_classes=3, drop_rate=.3, drop_path_rate=.0 if SMOKE else .2).to(DEV); ema = T.EMA(m, .5 if SMOKE else .999); lr = 6e-5
+            head = [p for k, p in m.named_parameters() if 'head' in k or 'fc' in k.split('.')[0]]; ids = {id(p) for p in head}; opt = torch.optim.AdamW([dict(params=[p for p in m.parameters() if id(p) not in ids], lr=lr, base=lr), dict(params=head, lr=lr * 10, base=lr * 10)], weight_decay=.05); sc = torch.amp.GradScaler('cuda', enabled=DEV == 'cuda')
+            sick = tr.y.values > 0; g = tr.src + '|' + pd.Series(sick).astype(str); w = 1 / g.map(g.value_counts()).values ** .7; w = np.where(sick, w / w[sick].sum(), w / w[~sick].sum()); bs = 8 if SMOKE else 24; per = 32 if SMOKE else 7200; ep = 1 if SMOKE else 6; total = ep * (per // bs); step = 0
+            for e in range(ep):
+                smp = torch.utils.data.WeightedRandomSampler(torch.from_numpy(w), per, True, generator=torch.Generator().manual_seed(e)); m.train(); r = 0.
+                for x, y in torch.utils.data.DataLoader(SD(tr, True), bs, sampler=smp, num_workers=NW, drop_last=True):
+                    x, y = x.to(DEV), y.to(DEV)
+                    with torch.autocast(DEV, dtype=torch.float16, enabled=DEV == 'cuda'): z = m(x)
+                    p = z.float().log_softmax(1); any_ = torch.logsumexp(p[:, 1:], 1); l = -torch.where(y == 3, any_, p.gather(1, y.clamp(max=2)[:, None])[:, 0]).mean() * .95 - .05 * p.mean()      # y 3: swollen, the cause is not given
+                    f = min(1, (step + 1) / (.05 * total + 1)) * (.02 + .98 * .5 * (1 + math.cos(math.pi * step / total)))
+                    for q in opt.param_groups: q['lr'] = q['base'] * f
+                    sc.scale(l).backward(); sc.unscale_(opt); torch.nn.utils.clip_grad_norm_(m.parameters(), 1.); sc.step(opt); sc.update(); opt.zero_grad(set_to_none=True); ema.update(m); step += 1; r = .98 * r + .02 * float(l)
+                print('swell', fold, 'epoch', e + 1, f'loss {r:.3f}', f'{(time.time() - t0) / 60:.1f} min', flush=True)
+            ema.copy_to(m); q = scores(m, te); te.assign(p_papilledema=q[:, 1], p_pseudo=q[:, 2], p_any=1 - q[:, 0]).to_csv(f'{R8}/swell_{fold}.csv', index=False)
+            if fold == 'all':
+                os.makedirs(f'{OUT}/models/swell', exist_ok=True); torch.save({'model': m.state_dict(), 'size': SIZE, 'timm': 'convnext_tiny.fb_in22k_ft_in1k_384'}, f'{OUT}/models/swell/best.pt')
+                q = scores(m, ev.reset_index(drop=True)); ev[['image_id', 'src', 'part', 'glaucoma', 'path']].assign(p_any=1 - q[:, 0]).to_csv(f'{R8}/swell_evalset.csv', index=False)
+            print('swell done', fold, len(tr), 'train', len(te), 'test', flush=True); del m; torch.cuda.empty_cache() if DEV == 'cuda' else None
+        except Exception:
+            print('SWELL FAILED error', fold); traceback.print_exc()
     sys.exit(0)
 
 if ROLE == 'seg':
@@ -341,7 +399,7 @@ bucket = lambda s: int(hashlib.md5(f'08u-{s}'.encode()).hexdigest()[:8], 16) / 0
 
 
 def inputs():
-    log('inputs', [os.path.basename(d) for d in NB]); need = ['convnext_hr', 'vit_hr', 'effv2s_rf', 'rfdino224']; miss = [k for k in need if not ck(k)]; log('missing weights:', miss)
+    log('inputs', [os.path.basename(d) for d in NB]); need = ['convnext_v', 'vit_v', 'vit_u', 'rfdino_u'] if PLAN == 'y' else ['convnext_hr', 'vit_hr', 'effv2s_rf', 'rfdino224']; miss = [k for k in need if not ck(k)]; log('missing weights:', miss)
     assert not [k for k in need[:3] if k in miss], miss
     for p in sorted(set(shallow('img_*.tar'))):
         with tarfile.open(p) as tar: tar.extractall(DATA)
@@ -458,7 +516,7 @@ def evalset():
     if 'pat' not in E: E['pat'] = np.nan
     E['pat'] = E.pat.astype(object).where(E.pat.notna(), E.patient if 'patient' in E else E.image_id); E['pat'] = E.pat.where(E.pat.notna(), E.image_id).astype(str); E['disc_rows'] = ((E.glaucoma >= 0) & (E.part != 'C')).astype(int); E[['bx', 'by', 'bs']] = 256.
     log('evaluation photos', E.groupby('part').size().to_dict(), 'disc', int(E.disc_rows.sum()))
-    if PLAN in 'uw':
+    if PLAN in 'uwy':
         try:
             i = np.where(E.disc_rows == 1)[0]; b = boxes(E.path.values[i].tolist()); E.loc[i, ['bx', 'by', 'bs']] = b[:, :3]; NOTE.append(f'optic disc found on {b[:, 3].mean():.1%} of the photos')
         except Exception as e:
@@ -502,13 +560,13 @@ def training_u():
     average('convnext_u', 'convnext_hr', 'convnext_w'); average('vit_u', 'vit_hr', 'vit_w'); history(('convnext_u', 'vit_u', 'effv2s_u', 'rfdino_u'))
 
 
-def teacher():
+def teacher(K=('convnext_hr', 'vit_hr', 'effv2s_rf', 'rfdino224')):
     X, N = st['X'], st['N']; tr = X[X.split == 'train'].copy(); B = N[(N.use == 'train') & (N.dataset == 'fd3611') & ~N.cls.isin(['dr', 'normal'])].copy()      # other diseases of Bangladesh: no label at all, soft answers only
     for h in T.HEADS: B[h] = -1
     B['split'] = 'train'; tr = pd.concat([tr, B.reindex(columns=X.columns)], ignore_index=True); cap = 12 if SMOKE else 16000; keep = []
     for _, g in tr.groupby('dataset'):                        # every sick eye, and at most `cap` others of one source
         sick = (g.glaucoma == 1) | (g.cataract == 1) | (g.dr == 1); keep += g[sick].sample(min(int(sick.sum()), cap), random_state=0).index.tolist() + g[~sick].sample(min(int((~sick).sum()), cap), random_state=0).index.tolist()
-    Q = tr.loc[sorted(keep)].assign(part='T').reset_index(drop=True); Q.to_csv(f'{DATA}/teach.csv', index=False); log('photos for the students', len(Q), Q.groupby('dataset').size().to_dict()); K = [k for k in ('convnext_hr', 'vit_hr', 'effv2s_rf', 'rfdino224') if ck(k)]
+    Q = tr.loc[sorted(keep)].assign(part='T').reset_index(drop=True); Q.to_csv(f'{DATA}/teach.csv', index=False); log('photos for the students', len(Q), Q.groupby('dataset').size().to_dict()); K = [k for k in K if ck(k)]
     names = [f'{R8}/log_teach{g}.txt' for g in (0, 1)]; watch([subprocess.Popen([sys.executable, SELF, 'teach'] + [f'{k}={ck(k)}' for k in K[g::2]], env=env(g), stdout=open(names[g], 'w'), stderr=subprocess.STDOUT) for g in (0, 1)], names)
     Z = {k: np.load(f'{DATA}/teach_{k}.npz')['z'] for k in K if os.path.exists(f'{DATA}/teach_{k}.npz')}; trio = [k for k in K[:3] if k in Z]; assert len(trio) >= 2, list(Z)
     for j, t in enumerate(TASKS): Q[f's_{t}'] = np.mean([sig(Z[k][:, j]) for k in (list(Z) if t == 'glaucoma' else trio)], 0)      # RETFound is the best single network for glaucoma abroad, not for retinopathy
@@ -520,6 +578,97 @@ def teacher():
 
 def training_v():
     teacher(); left = max(.03 if SMOKE else 1., min(7.0, 9.1 - hours())); start('student', [[('convnext_v', 'convnext_hr', left)], [('vit_v', 'vit_hr', left)]], 'student'); average('convnext_v', 'convnext_hr', 'convnext_z'); history(('convnext_v', 'vit_v'))
+
+
+def find(pat):
+    f = sorted(glob.glob(f'{INPUT}/**/{pat}', recursive=True), key=len); return f[0] if f else ''
+
+
+def swell_data():
+    """Swollen discs: 0 no, 1 papilledema, 2 pseudopapilledema, 3 swollen without a cause given. Every source brings its own healthy eyes."""
+    r = []; os.makedirs(f'{DATA}/swell', exist_ok=True); cap = 20 if SMOKE else 450
+
+    def add(src, files, y, whole):
+        for p in files:
+            im = cv2.imread(p); im = None if im is None else D.crop_fundus(im, 512) if whole else cv2.resize(im, (512, 512), interpolation=cv2.INTER_CUBIC)
+            if im is None: continue
+            n = f'swell/{src}_{len(r)}.jpg'; cv2.imwrite(f'{DATA}/{n}', im, [cv2.IMWRITE_JPEG_QUALITY, 95]); r.append(dict(path=n, src=src, y=y, whole=int(whole), orig=os.path.basename(os.path.dirname(p)) + '/' + os.path.basename(p)))
+
+    def pick(files, n): return [files[i] for i in np.random.default_rng(0).permutation(len(files))[:n]]
+    dirs = [d for d in glob.glob(f'{INPUT}/**/', recursive=True)]; im = lambda d: sorted(f for f in glob.glob(f'{d}/*') if f.lower().endswith(('.png', '.jpg', '.jpeg')))
+    for d in dirs:
+        b, full = os.path.basename(d.rstrip('/')).lower(), d.lower()
+        if 'papilledema' in full and im(d): add('kim', im(d), 2 if 'pseudo' in b else 1 if 'papil' in b else 0, False)
+        elif 'eye-disease-image' in full and 'original' in full and im(d): add('edid', im(d) if 'edema' in b else pick(im(d), cap if 'healthy' in b else cap // 4), 3 if 'edema' in b else 0, True) if 'pterygium' not in b else None
+        elif 'fundusimage1000' in full and im(d): add('jsiec', im(d) if 'swelling' in b else pick(im(d), 40 if '.normal' in b else 8), 3 if 'swelling' in b else 0, True)
+    for part, n in (('train', 'RFMiD_Training_Labels.csv'), ('val', 'RFMiD_Validation_Labels.csv'), ('test', 'RFMiD_Testing_Labels.csv')):
+        f = find(n)
+        if not f: continue
+        a = pd.read_csv(f); a = pd.concat([a[a.ODE == 1], a[(a.ODE == 0) & (a.Disease_Risk == 0)].sample(frac=1, random_state=0).head(cap // 2), a[(a.ODE == 0) & (a.Disease_Risk == 1)].sample(frac=1, random_state=0).head(cap // 2)])
+        r += [dict(path=f'img/rfmid/{part}/{i}.jpg', src='rfmid', y=3 if o == 1 else 0, whole=1, orig=f'{part}/{i}') for i, o in zip(a.ID, a.ODE) if os.path.exists(f'{DATA}/img/rfmid/{part}/{i}.jpg')]
+    d = pd.DataFrame(r); d[['bx', 'by', 'bs']] = [256., 256., 512.]; d['disc_found'] = 1; i = np.where(d.whole == 1)[0]
+    if len(i): b = boxes(d.path.values[i].tolist()); d.loc[i, ['bx', 'by']] = b[:, :2]; d.loc[i, 'bs'] = b[:, 2] * 1.7; d.loc[i, 'disc_found'] = b[:, 3]
+    d['group'] = d.src.replace({'jsiec': 'edid'}); d['val'] = [int(bucket(f'swell-{o}') < .15) for o in d.orig]; d.to_csv(f'{DATA}/swell.csv', index=False); d.to_csv(f'{R8}/swell_photos.csv', index=False)
+    t = d.groupby(['src', 'y']).size().to_dict(); log('swollen discs', t, 'disc found', d[d.whole == 1].groupby(['src', 'y']).disc_found.mean().round(2).to_dict()); MD.append('Optic disc photos (source, 0 not swollen / 1 papilledema / 2 pseudo / 3 swollen): ' + str(t) + '\n')
+
+
+def swell_results():
+    from sklearn.metrics import roc_curve
+    MD.extend(['## Swollen optic disc, tested on a source that was not in training', '', '| source left out | swollen | other | AUC | 95% | found at 95% specificity |', '|---|---|---|---|---|---|']); R['swell'] = {}; oof = []
+    for f in ('kim', 'rfmid', 'edid', 'all'):
+        p = f'{R8}/swell_{f}.csv'
+        if not os.path.exists(p): NOTE.append(f'swell {f}: no result'); continue
+        d = pd.read_csv(p); oof.append(d.assign(fold=f)) if f != 'all' else None
+        for nm, g in ([(f, d)] if f != 'edid' else [('edid', d[d.src == 'edid']), ('jsiec', d[d.src == 'jsiec'])]):
+            y = (g.y > 0).values.astype(int)
+            if len(set(y)) < 2: continue
+            a = roc_auc_score(y, g.p_any); fp, tp, _ = roc_curve(y, g.p_any); se = float(tp[fp <= .05].max()); rng = np.random.default_rng(0); B = [roc_auc_score(y[j], g.p_any.values[j]) for j in (rng.integers(0, len(y), len(y)) for _ in range(300)) if len(set(y[j])) == 2]
+            R['swell'][nm] = dict(n1=int(y.sum()), n0=int((1 - y).sum()), auc=a, lo=float(np.percentile(B, 2.5)), hi=float(np.percentile(B, 97.5)), sens95=se); MD.append(f'| {nm if f != "all" else "15% of every source (not an outside test)"} | {y.sum()} | {(1 - y).sum()} | {a:.3f} | {np.percentile(B, 2.5):.3f}-{np.percentile(B, 97.5):.3f} | {se:.0%} |')
+            if f == 'kim': k = g[g.y > 0]
+    if oof and os.path.exists(f'{R8}/swell_evalset.csv'):
+        o = pd.concat(oof); thr = float(np.quantile(o.p_any[o.y == 0], .95)); v = pd.read_csv(f'{R8}/swell_evalset.csv'); v = v[v.glaucoma == 0]; fa = (v.p_any > thr).groupby(v.src).agg(['mean', 'size']); fa = fa[fa['size'] >= 30]; R['swell_threshold'] = thr; R['swell_false_alarms'] = {k: [float(a), int(n)] for k, (a, n) in fa.iterrows()}
+        MD.extend(['', f'Threshold {thr:.3f} (5% false alarms on left-out sources). False alarms on eyes without glaucoma elsewhere: ' + ', '.join(f'{k} {a:.1%} of {int(n)}' for k, (a, n) in fa.iterrows()), ''])
+
+
+def training_y():
+    if run(swell_data):
+        names = [f'{R8}/log_swell{g}.txt' for g in (0, 1)]; watch([subprocess.Popen([sys.executable, SELF, 'swell'] + J, env=env(g), stdout=open(names[g], 'w'), stderr=subprocess.STDOUT) for g, J in enumerate((['all', 'kim'], ['rfmid', 'edid']))], names); run(swell_results)
+    teacher(('convnext_v', 'vit_v', 'vit_u', 'rfdino_u')); left = max(.03 if SMOKE else 1., min(6.0, 9.3 - hours())); names = [f'{R8}/log_student{g}.txt' for g in (0, 1)]
+    watch([subprocess.Popen([sys.executable, SELF, 'student', k, str(left), 'imagenet'], env=env(g), stdout=open(names[g], 'w'), stderr=subprocess.STDOUT) for g, k in enumerate(('mini', 'phone'))], names); history(('mini', 'phone'))
+
+
+def light_results():
+    E = st['E']; S = [('IDRiD', 'dr', (E.part == 'S') & (E.src == 'idrid') & (E.dr >= 0), E.dr == 1), ('Paraguay', 'dr', (E.part == 'N') & (E.dataset == 'pydr') & (E.q >= 0), E.q == 1), ('Bangladesh', 'dr', (E.part == 'N') & (E.dataset == 'fd3611') & (E.q >= 0), E.q == 1),
+         ('Remidio', 'glaucoma', (E.src == 'chaksu_test:Remidio') & (E.glaucoma >= 0), E.glaucoma == 1), ('Brazil', 'glaucoma', (E.part == 'S') & (E.src == 'brg') & (E.glaucoma >= 0), E.glaucoma == 1), ('PAPILA', 'glaucoma', (E.part == 'S') & (E.src == 'smdg:PAPILA') & (E.glaucoma >= 0), E.glaucoma == 1), ('own test', 'cataract', (E.part == 'S') & (E.split == 'test') & (E.cataract >= 0), E.cataract == 1)]
+    MD.extend(['## Small networks on outside clinics, AUC clean (with reflections)', '', '| network | ' + ' | '.join(f'{n}, {t}' for n, t, *_ in S) + ' |', '|---' * (len(S) + 1) + '|']); R['light'] = {}
+    for k in ('mini', 'phone'):
+        Z = {c: f'{R8}/raw/{k}__{c}.npz' for c in COND}
+        if not all(os.path.exists(f) for f in Z.values()): continue
+        Z = {c: np.load(f) for c, f in Z.items()}; P = {c: np.full((len(E), 3), np.nan) for c in Z}
+        for c in Z: P[c][Z[c]['row']] = Z[c]['z'][:, :3]
+        a = {n: [float(roc_auc_score(y.values[m.values], P[c][m.values, TASKS.index(t)])) if y[m].nunique() == 2 else float('nan') for c in COND] for n, t, m, y in S}; R['light'][k] = a; MD.append(f'| {k} | ' + ' | '.join(f'{100 * u:.1f} ({100 * v:.1f})' for u, v in a.values()) + ' |')
+    MD.append('')
+
+
+def light_export():
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'onnx', 'onnxruntime', 'onnxscript'], check=False, timeout=900) if not SMOKE else None
+    import onnxruntime as ort
+    from onnxruntime.quantization import quantize_dynamic, QuantType
+
+    class Wrap(torch.nn.Module):
+        def __init__(s, m): super().__init__(); s.m = m
+
+        def forward(s, x): o = s.m(x); return torch.cat([torch.stack([torch.sigmoid(o[t].reshape(-1)) for t in TASKS], 1), torch.softmax(o['dr_grade'], 1)], 1)
+
+    E = st['E']; q = E[E.part == 'S'].sample(min(len(E), 6 if SMOKE else 300), random_state=0, replace=SMOKE).reset_index(drop=True); R['export'] = {}
+    for k in ('mini', 'phone'):
+        f = f'{OUT}/models/{k}/best.pt'
+        if not os.path.exists(f): continue
+        m, size = load_net(k, f); w = Wrap(m.cpu().float()).eval(); g = f'{OUT}/veya_{k}_fp32.onnx'; torch.onnx.export(w, torch.zeros(1, 3, size, size), g, input_names=['image'], output_names=['dr_glaucoma_cataract_grades'], dynamic_axes={'image': {0: 'n'}, 'dr_glaucoma_cataract_grades': {0: 'n'}}, opset_version=17, dynamo=False)
+        h = g.replace('fp32', 'int8'); quantize_dynamic(g, h, weight_type=QuantType.QInt8, op_types_to_quantize=['MatMul', 'Gemm']); ds = EvalDS(q, size, 'clean'); X = [ds[i].numpy()[None] for i in range(len(q))]; o = {}
+        for n, p in (('fp32', g), ('int8', h)):
+            so = ort.SessionOptions(); so.intra_op_num_threads = 1; s = ort.InferenceSession(p, so, providers=['CPUExecutionProvider']); t = time.time(); o[n] = np.concatenate([s.run(None, {'image': x})[0] for x in X]); R['export'][f'{k}_{n}'] = dict(mb=os.path.getsize(p) / 1e6, seconds_one_core=(time.time() - t) / len(X))
+        d = float(np.abs(o['fp32'][:, :3] - o['int8'][:, :3]).max()); R['export'][f'{k}_largest_difference'] = d; MD.append(f'{k}: {size} px, ' + ', '.join(f'{n} {R["export"][f"{k}_{n}"]["mb"]:.0f} MB, {R["export"][f"{k}_{n}"]["seconds_one_core"]:.2f} s a photo on one core' for n in ('fp32', 'int8')) + f', largest difference in probability {d:.3f}\n')
 
 
 def crop_pair(img, disc, cup):
@@ -560,8 +709,8 @@ def training_w():
 
 
 def predictions():
-    new = ('convnext_u', 'vit_u', 'effv2s_u', 'rfdino_u', 'convnext_w', 'vit_w') if PLAN == 'u' else ('convnext_v', 'vit_v', 'convnext_z') if PLAN == 'v' else ('disc_wide', 'disc_tight')
-    J = [f'{k}={OUT}/models/{k}/best.pt' for k in new if os.path.exists(f'{OUT}/models/{k}/best.pt')] + [f'{k}={ck(k)}' for k in ('convnext_hr', 'vit_hr', 'effv2s_rf')]
+    new = ('convnext_u', 'vit_u', 'effv2s_u', 'rfdino_u', 'convnext_w', 'vit_w') if PLAN == 'u' else ('convnext_v', 'vit_v', 'convnext_z') if PLAN == 'v' else ('mini', 'phone') if PLAN == 'y' else ('disc_wide', 'disc_tight')
+    J = [f'{k}={OUT}/models/{k}/best.pt' for k in new if os.path.exists(f'{OUT}/models/{k}/best.pt')] + [f'{k}={ck(k)}' for k in ('convnext_hr', 'vit_hr', 'effv2s_rf') if PLAN != 'y']
     if PLAN in 'uw': J += [f'{k}={f[0]}' for k in ('disc_cnx', 'disc_dino') for f in [shallow(f'{k}.pt')] if f] + ([f'rfdino224={ck("rfdino224")}'] if ck('rfdino224') and PLAN == 'u' else [])
     names = [f'{R8}/log_eval{g}.txt' for g in (0, 1)]; watch([subprocess.Popen([sys.executable, SELF, 'eval'] + J[g::2], env=env(g), stdout=open(names[g], 'w'), stderr=subprocess.STDOUT) for g in (0, 1)], names)
 
@@ -678,6 +827,9 @@ def results():
 if PLAN == 'x':
     if run(gather): run(results)
 elif run(inputs):
-    run(new_external); run(csdi); run(evalset)
-    if 'E' in st: run(dict(u=training_u, v=training_v, w=training_w)[PLAN]); run(predictions); run(results)
+    if PLAN != 'y': run(new_external)
+    run(csdi); run(evalset)
+    if 'E' in st: run(dict(u=training_u, v=training_v, w=training_w, y=training_y)[PLAN]); run(predictions)
+    if 'E' in st and PLAN == 'y': run(light_results); run(light_export)
+    elif 'E' in st: run(results)
 MD += [''] + [f'- {n}' for n in NOTE]; NOTE = []; save(); print('\n'.join(MD), flush=True); log(f'ALL DONE 08{PLAN}')
