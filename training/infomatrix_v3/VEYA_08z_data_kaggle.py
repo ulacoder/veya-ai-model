@@ -27,7 +27,7 @@ def attach():
     for fn, x in ((kagglehub.dataset_download, 'manit2022/jraigs-dataset'), (kagglehub.dataset_download, 'mahajantm/justraigs-with-paths'), (kagglehub.dataset_download, 'linchundan/fundusimage1000'), (kagglehub.notebook_output_download, 'ulagat/veya-08a6-data-v6'), (kagglehub.notebook_output_download, 'ulagat/veya-08m-jury-checks')):
         try: p = fn(x); ROOTS.append(p); log('attached', x, p)
         except Exception as e: NOTE.append(f'{x}: {e!r}'[:300]); log('NOT attached', x, repr(e)[:300])
-def files(rx): return sorted({os.path.join(a, x) for r in ROOTS for a, _, fs in os.walk(r) for x in fs if re.search(rx, x)}, key=len)
+def seek(rx): return sorted({os.path.join(a, x) for r in ROOTS for a, _, fs in os.walk(r) for x in fs if re.search(rx, x)}, key=len)
 def save(): json.dump(NOTE, open(f'{OUT}/notes_{PLAN}.json', 'w'), indent=1, default=str)
 
 
@@ -170,15 +170,15 @@ def real():
         j = [a for r in ROOTS for a, ds, _ in os.walk(r) if os.path.basename(a) == '1000images']; keep('jsiec', photos('jsiec', j[0])) if j else NOTE.append('jsiec not attached')
     except Exception: traceback.print_exc()
     try:                                                                    # the glaucoma eyes of JustRAIGS, from the original files, and the ten signs
-        c = files(r'^JustRAIGS_Train_labels.*csv$')[0]; t = pd.read_csv(c, low_memory=False); print(t.columns.tolist()); t['Eye ID'] = t['Eye ID'].astype(str); g = t[t['Final Label'] == 'RG']; want = set(g['Eye ID'].str.upper()); by = {}
-        for p in files(r'(?i)^TRAIN\d+\.(jpe?g|png)$'):
+        c = seek(r'^JustRAIGS_Train_labels.*csv$')[0]; t = pd.read_csv(c, low_memory=False); print(t.columns.tolist()); t['Eye ID'] = t['Eye ID'].astype(str); g = t[t['Final Label'] == 'RG']; want = set(g['Eye ID'].str.upper()); by = {}
+        for p in seek(r'(?i)^TRAIN\d+\.(jpe?g|png)$'):
             s = os.path.basename(p).rsplit('.', 1)[0].upper()
             if s in want: by[s] = p
         keep('jr_rg', [dict(D._rec(by[e.upper()], 'jr_rg', f'jr_{e}', f'jr_{min(e, str(w)) if str(w).startswith("TRAIN") else e}', '', glaucoma=1), orig=e) for e, w in zip(g['Eye ID'], g['Fellow Eye ID']) if e.upper() in by]); g.to_csv(f'{OUT}/justraigs_signs.csv', index=False)
     except Exception: traceback.print_exc(); NOTE.append('justraigs failed ' + traceback.format_exc()[-300:])
     M, th = pd.concat(PARTS, ignore_index=True), np.concatenate(TH); M['dup'] = M['dup_split'] = ''
     try:
-        find = lambda n: files('^' + re.escape(n) + '$')[0]; L, N = pd.read_csv(find('labels_v6.csv'), low_memory=False), pd.read_csv(find('labels_v7new.csv'), low_memory=False); o = pd.concat([L, N], ignore_index=True); n = len(o); t0 = np.concatenate([np.load(find('thumbs_v6.npy')), np.load(find('thumbs_v7new.npy'))]); assert len(t0) == n
+        find = lambda n: seek('^' + re.escape(n) + '$')[0]; L, N = pd.read_csv(find('labels_v6.csv'), low_memory=False), pd.read_csv(find('labels_v7new.csv'), low_memory=False); o = pd.concat([L, N], ignore_index=True); n = len(o); t0 = np.concatenate([np.load(find('thumbs_v6.npy')), np.load(find('thumbs_v7new.npy'))]); assert len(t0) == n
         ph = np.concatenate([o.phash.values, M.phash.values]).astype(np.int64).view(np.uint64); d, ds = M.dup.values.copy(), M.dup_split.values.copy()
         for a, b in D.find_duplicates(ph, np.concatenate([t0, th]).astype(np.float16)):
             a, b = min(a, b), max(a, b)
