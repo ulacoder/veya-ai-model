@@ -112,12 +112,15 @@ def download(key, name, url):
     root = f'{TMP}/raw/{key}'; os.makedirs(root, exist_ok=True); f = f'{root}/{name}'
     for t in range(4):
         try:
-            with requests.get(url, stream=True, timeout=120, headers={'User-Agent': 'Mozilla/5.0'}) as r:
+            with requests.get(url, stream=True, timeout=120) as r:
                 r.raise_for_status()
                 with open(f, 'wb') as o:
                     for b in r.iter_content(1 << 22): o.write(b)
             break
-        except Exception as e: log(key, name, 'attempt', t, repr(e)[:200]); time.sleep(20)
+        except Exception as e:
+            log(key, name, 'attempt', t, repr(e)[:200])
+            if t and '403' in repr(e): NOTE.append(f'{key}/{name}: the site refused (403)'); return
+            time.sleep(20)
     else: NOTE.append(f'{key}/{name}: not downloaded'); return
     unpack(f)
 
